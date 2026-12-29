@@ -15,6 +15,8 @@ import (
 	"github.com/aauren/ntopng-exporter/internal/ntopng"
 )
 
+const testIfName = "eth0"
+
 func scrapeFixture(t *testing.T, cfg *config.Config) *ntopng.Controller {
 	t.Helper()
 	responses := map[string]string{
@@ -39,7 +41,7 @@ func scrapeFixture(t *testing.T, cfg *config.Config) *ntopng.Controller {
 	cfg.Ntopng.AuthMethod = "none"
 	cfg.Ntopng.ParallelWorkers = 1
 	cfg.Ntopng.ScrapeInterval = "1m"
-	cfg.Host.InterfacesToMonitor = []string{"eth0"}
+	cfg.Host.InterfacesToMonitor = []string{testIfName}
 	controller := ntopng.CreateController(t.Context(), cfg, 5*time.Second)
 	require.NoError(t, controller.CacheInterfaceIds())
 	controller.ScrapeAllConfiguredTargets()
@@ -104,7 +106,7 @@ func TestHostPackets(t *testing.T) {
 						labels[label.GetName()] = label.GetValue()
 					}
 					assert.Equal(t, map[string]string{
-						"ip": "192.0.2.1", "ifname": "eth0", "vlan": "42",
+						"ip": "192.0.2.1", "ifname": testIfName, "vlan": "42",
 						"mac": "02:00:00:00:00:01", "name": "router",
 					}, labels)
 				}

@@ -52,9 +52,7 @@ func (c *l7Collector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *l7Collector) Collect(ch chan<- prometheus.Metric) {
-	c.ntopNGController.ListRWMutex.RLock()
-	defer c.ntopNGController.ListRWMutex.RUnlock()
-	for _, protocol := range c.ntopNGController.L7ProtocolList {
+	for protocol := range c.ntopNGController.L7Protocols() {
 		labels := []string{protocol.IfName, strconv.Itoa(protocol.IfID), protocol.Application.Name,
 			strconv.Itoa(protocol.Application.ID), protocol.Breed}
 		ch <- prometheus.MustNewConstMetric(c.bytesReceived, prometheus.CounterValue, protocol.Bytes.Received, labels...)

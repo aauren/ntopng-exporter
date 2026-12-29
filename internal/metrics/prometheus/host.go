@@ -122,9 +122,7 @@ func (c *hostCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *hostCollector) Collect(ch chan<- prometheus.Metric) {
-	c.ntopNGController.ListRWMutex.RLock()
-	defer c.ntopNGController.ListRWMutex.RUnlock()
-	for _, host := range c.ntopNGController.HostList {
+	for host := range c.ntopNGController.Hosts() {
 		var hostLabelValues = []string{host.IP, host.IfName, host.MAC, host.Name, strconv.Itoa(host.VLAN)}
 		ch <- prometheus.MustNewConstMetric(c.activeClientFlows, prometheus.GaugeValue, host.ActiveFlowsAsClient,
 			hostLabelValues...)

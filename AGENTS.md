@@ -252,8 +252,8 @@ if err != nil {
 Example:
 
 ```go
-c.ListRWMutex.RLock()
-defer c.ListRWMutex.RUnlock()
+c.snapshotMutex.RLock()
+defer c.snapshotMutex.RUnlock()
 // ... read operations
 ```
 
@@ -404,4 +404,5 @@ development guide.
 - Graceful shutdown is handled via signal catching (SIGTERM, SIGINT)
 - Interface IDs are cached on startup to avoid repeated lookups
 - Host and interface lists are replaced entirely on each scrape
-- Locks minimize hold time by building temp maps before swapping
+- Published snapshots are immutable, collectors read them through `Hosts()`, `Interfaces()`, and `L7Protocols()`
+- Locks only cover swapping or grabbing the snapshots, never hold one while sending metrics
