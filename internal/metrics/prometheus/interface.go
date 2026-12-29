@@ -182,7 +182,7 @@ func (c *interfaceCollector) Collect(ch chan<- prometheus.Metric) {
 			deepAppend(interfaceLabelValues, "sent")...)
 		ch <- prometheus.MustNewConstMetric(c.throughputPPS, prometheus.GaugeValue, myIf.Throughput.Download.PPS,
 			deepAppend(interfaceLabelValues, "received")...)
-		ch <- prometheus.MustNewConstMetric(c.throughputPPS, prometheus.GaugeValue, myIf.Throughput.Download.PPS,
+		ch <- prometheus.MustNewConstMetric(c.throughputPPS, prometheus.GaugeValue, myIf.Throughput.Upload.PPS,
 			deepAppend(interfaceLabelValues, "sent")...)
 	}
 }
