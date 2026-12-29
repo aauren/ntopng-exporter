@@ -108,6 +108,8 @@ func NewNtopNGHostCollector(ntopController *ntopng.Controller, config *config.Co
 func (c *hostCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.bytesRcvd
 	ch <- c.bytesSent
+	ch <- c.packetsRcvd
+	ch <- c.packetsSent
 	ch <- c.activeClientFlows
 	ch <- c.activeServerFlows
 	ch <- c.totalDNSQueries
