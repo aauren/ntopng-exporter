@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"strconv"
@@ -37,6 +36,8 @@ type Controller struct {
 	httpClient     *http.Client
 	ifList         map[string]int
 	requestMetrics *requestMetrics
+	staleAfter     time.Duration
+	now            func() time.Time
 	snapshots      snapshots
 	snapshotMutex  *sync.RWMutex
 }
@@ -47,6 +48,9 @@ func CreateController(ctx context.Context, myConfig *config.Config, requestTimeo
 	controller.ctx = ctx
 	controller.httpClient = getHttpClient(myConfig.Ntopng.AllowUnsafeTLS, requestTimeout)
 	controller.requestMetrics = newRequestMetrics()
+	// ParseConfig already validated this one, so we only end up with 0 (no retention) if it was never set
+	controller.staleAfter, _ = time.ParseDuration(myConfig.Ntopng.StaleAfter)
+	controller.now = time.Now
 	controller.snapshotMutex = &sync.RWMutex{}
 	return controller
 }
@@ -80,36 +84,30 @@ func (c *Controller) ScrapeAllConfiguredTargets() {
 		defer cancel()
 	}
 
-	// All enabled targets share one worker pool so parallelWorkers caps concurrency globally. Results
-	// land in temp maps first, replaced wholesale, to minimize lock time and avoid unbounded growth.
+	// All enabled targets share one worker pool so parallelWorkers caps concurrency globally. We publish
+	// every target in one step at the end, disabled ones have no results and so stay empty.
 	group := c.newScrapeGroup()
-	scrapeHosts := c.isTargetEnabled(config.HostScrape)
-	scrapeInterfaces := c.isTargetEnabled(config.InterfaceScrape)
-	scrapeL7 := c.isTargetEnabled(config.L7Protocols)
-	var tempNtopHosts map[hostKey]ntopHost
-	var tempNtopInterfaces map[string]ntopInterfaceFull
-	var tempL7Protocols map[string]ntopL7Protocol
-	if scrapeHosts {
-		tempNtopHosts = queueScrapes(cycleCtx, c, group, "hosts", c.scrapeHostEndpoint)
+	var hosts []scrapeResult[hostKey, ntopHost]
+	var interfaces []scrapeResult[string, ntopInterfaceFull]
+	var l7Protocols []scrapeResult[string, ntopL7Protocol]
+	if c.isTargetEnabled(config.HostScrape) {
+		hosts = queueScrapes(cycleCtx, c, group, "hosts", c.scrapeHostEndpoint)
 	}
-	if scrapeInterfaces {
-		tempNtopInterfaces = queueScrapes(cycleCtx, c, group, "interface data", c.scrapeInterfaceEndpoint)
+	if c.isTargetEnabled(config.InterfaceScrape) {
+		interfaces = queueScrapes(cycleCtx, c, group, "interface data", c.scrapeInterfaceEndpoint)
 	}
-	if scrapeL7 {
-		tempL7Protocols = queueScrapes(cycleCtx, c, group, "L7 protocols", c.scrapeL7ProtocolEndpoint)
+	if c.isTargetEnabled(config.L7Protocols) {
+		l7Protocols = queueScrapes(cycleCtx, c, group, "L7 protocols", c.scrapeL7ProtocolEndpoint)
 	}
 	_ = group.Wait()
 
+	now := c.now()
 	c.snapshotMutex.Lock()
 	defer c.snapshotMutex.Unlock()
-	if scrapeHosts {
-		c.snapshots.hosts = tempNtopHosts
-	}
-	if scrapeInterfaces {
-		c.snapshots.interfaces = tempNtopInterfaces
-	}
-	if scrapeL7 {
-		c.snapshots.l7Protocols = tempL7Protocols
+	c.snapshots = snapshots{
+		hosts:       c.snapshots.hosts.next(hosts, now, c.staleAfter),
+		interfaces:  c.snapshots.interfaces.next(interfaces, now, c.staleAfter),
+		l7Protocols: c.snapshots.l7Protocols.next(l7Protocols, now, c.staleAfter),
 	}
 }
 
@@ -163,58 +161,46 @@ func (c *Controller) newScrapeGroup() *errgroup.Group {
 	return &group
 }
 
-// queueScrapes submits one scrape per monitored interface onto the shared worker group. Each worker
-// fills a local map so scrapes don't need their own locking; the merged map is only safe to read after group.Wait().
+// queueScrapes submits one scrape per monitored interface onto the shared worker group. Each worker only
+// writes its own element, so there's no locking, but the results are only safe to read after group.Wait().
 func queueScrapes[K comparable, V any](ctx context.Context, c *Controller, group *errgroup.Group, target string,
-	scrape func(ctx context.Context, interfaceId int, results map[K]V) error) map[K]V {
-	merged := make(map[K]V)
-	mergeMutex := &sync.Mutex{}
-	for _, configuredIf := range c.config.Host.InterfacesToMonitor {
+	scrape func(ctx context.Context, interfaceId int) (map[K]V, error)) []scrapeResult[K, V] {
+	results := make([]scrapeResult[K, V], len(c.config.Host.InterfacesToMonitor))
+	for i, configuredIf := range c.config.Host.InterfacesToMonitor {
 		group.Go(func() error {
-			local := make(map[K]V)
-			if err := scrape(ctx, c.ifList[configuredIf], local); err != nil {
-				// We stay quiet on context.Canceled because it just means we're shutting down mid-scrape,
-				// and we always return nil so that one bad interface doesn't stop the others
-				if !errors.Is(err, context.Canceled) {
-					fmt.Printf("failed to scrape %s for interface '%s' with error: %v", target, configuredIf, err)
-				}
-				return nil
+			values, err := scrape(ctx, c.ifList[configuredIf])
+			// We stay quiet on context.Canceled because it just means we're shutting down mid-scrape,
+			// and we always return nil so that one bad interface doesn't stop the others
+			if err != nil && !errors.Is(err, context.Canceled) {
+				fmt.Printf("failed to scrape %s for interface '%s' with error: %v\n", target, configuredIf, err)
 			}
-			mergeMutex.Lock()
-			defer mergeMutex.Unlock()
-			maps.Copy(merged, local)
+			results[i] = scrapeResult[K, V]{ifName: configuredIf, values: values, err: err, completedAt: c.now()}
 			return nil
 		})
 	}
-	return merged
+	return results
 }
 
-func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int, tempNtopHosts map[hostKey]ntopHost) error {
+func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (map[hostKey]ntopHost, error) {
 	ifName := c.resolveIfNameOrID(interfaceId)
 	endpoint := fmt.Sprintf("%s%s%s", c.config.Ntopng.EndPoint, luaRestV2Get, hostCustomPath)
 	payload := []byte(fmt.Sprintf(`{"ifid": %d, "field_alias": "%s"}`, interfaceId, hostCustomFields))
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(payload))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.setCommonOptions(req, true)
 
 	rawHosts, err := c.getNtopData(req, config.HostScrape, ifName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var hostList []ntopHost
 	if err = json.Unmarshal(rawHosts, &hostList); err != nil {
-		// We'd rather keep whatever hosts did decode than throw the whole interface away over one bad
-		// field, so we only count this instead of bailing out the way the other endpoints do
+		// Unmarshal zeroes the fields it can't decode, and a counter that drops to 0 looks like a reset to
+		// Prometheus, so we can't use any part of this response
 		c.requestMetrics.countError(config.HostScrape, ifName, reasonParse)
-		if len(hostList) == 0 {
-			return fmt.Errorf("was not able to parse hosts from ntopng: %w", err)
-		}
-	}
-	if len(hostList) < 1 {
-		c.requestMetrics.countError(config.HostScrape, ifName, reasonEmpty)
-		return fmt.Errorf("ntopng returned 0 hosts")
+		return nil, fmt.Errorf("was not able to parse hosts from ntopng: %w", err)
 	}
 	var parsedSubnets []*net.IPNet
 	if len(c.config.Metric.LocalSubnetsOnly) > 0 {
@@ -223,7 +209,12 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int, te
 			parsedSubnets = append(parsedSubnets, parsedSubnet)
 		}
 	}
+	hosts := make(map[hostKey]ntopHost, len(hostList))
 	for _, myHost := range hostList {
+		if myHost.IP == "" {
+			c.requestMetrics.countError(config.HostScrape, ifName, reasonParse)
+			return nil, fmt.Errorf("ntopng returned a host without an IP")
+		}
 		if len(parsedSubnets) > 0 {
 			validIP := false
 			parsedIP := net.ParseIP(myHost.IP)
@@ -241,58 +232,66 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int, te
 			fmt.Printf("Could not resolve interface: %d, this should not happen", myHost.IfID)
 			myHost.IfName = strconv.Itoa(myHost.IfID)
 		}
-		tempNtopHosts[hostKey{IP: myHost.IP, IfID: myHost.IfID, VLAN: myHost.VLAN}] = myHost
+		hosts[hostKey{IP: myHost.IP, IfID: myHost.IfID, VLAN: myHost.VLAN}] = myHost
 	}
-	return nil
+	return hosts, nil
 }
 
-func (c *Controller) scrapeInterfaceEndpoint(ctx context.Context, interfaceId int, tempInterfaces map[string]ntopInterfaceFull) error {
+func (c *Controller) scrapeInterfaceEndpoint(ctx context.Context, interfaceId int) (map[string]ntopInterfaceFull, error) {
 	ifName := c.resolveIfNameOrID(interfaceId)
 	endpoint := fmt.Sprintf("%s%s%s?ifid=%d",
 		c.config.Ntopng.EndPoint, luaRestV2Get, interfaceDataPath, interfaceId)
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.setCommonOptions(req, false)
 
 	rawInterface, err := c.getNtopData(req, config.InterfaceScrape, ifName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var ifFull ntopInterfaceFull
 	if err = json.Unmarshal(rawInterface, &ifFull); err != nil {
 		c.requestMetrics.countError(config.InterfaceScrape, ifName, reasonParse)
-		return fmt.Errorf("problem parsing ntop interface: %s - %v", ifName, err)
+		return nil, fmt.Errorf("problem parsing ntop interface: %s - %v", ifName, err)
 	}
-	tempInterfaces[ifFull.IfName] = ifFull
-	return nil
+	if ifFull.IfName == "" {
+		c.requestMetrics.countError(config.InterfaceScrape, ifName, reasonParse)
+		return nil, fmt.Errorf("ntopng returned interface data without a name for: %s", ifName)
+	}
+	return map[string]ntopInterfaceFull{ifFull.IfName: ifFull}, nil
 }
 
-func (c *Controller) scrapeL7ProtocolEndpoint(ctx context.Context, interfaceId int, tempL7Protocols map[string]ntopL7Protocol) error {
+func (c *Controller) scrapeL7ProtocolEndpoint(ctx context.Context, interfaceId int) (map[string]ntopL7Protocol, error) {
 	ifName := c.resolveIfNameOrID(interfaceId)
 	endpoint := fmt.Sprintf("%s%s%s?ifid=%d", c.config.Ntopng.EndPoint, luaRestV2Get, l7DataPath, interfaceId)
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.setCommonOptions(req, false)
 
 	rawProtocols, err := c.getNtopData(req, config.L7Protocols, ifName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var protocols []ntopL7Protocol
 	if err := json.Unmarshal(rawProtocols, &protocols); err != nil {
 		c.requestMetrics.countError(config.L7Protocols, ifName, reasonParse)
-		return fmt.Errorf("was not able to parse L7 protocols from ntopng: %v", err)
+		return nil, fmt.Errorf("was not able to parse L7 protocols from ntopng: %v", err)
 	}
+	l7Protocols := make(map[string]ntopL7Protocol, len(protocols))
 	for _, protocol := range protocols {
+		if protocol.Application.Name == "" {
+			c.requestMetrics.countError(config.L7Protocols, ifName, reasonParse)
+			return nil, fmt.Errorf("ntopng returned an L7 protocol without a name")
+		}
 		protocol.IfID = interfaceId
 		protocol.IfName = ifName
-		tempL7Protocols[fmt.Sprintf("%d:%s", interfaceId, protocol.Application.Name)] = protocol
+		l7Protocols[fmt.Sprintf("%d:%s", interfaceId, protocol.Application.Name)] = protocol
 	}
-	return nil
+	return l7Protocols, nil
 }
 
 func (c *Controller) setCommonOptions(req *http.Request, isJsonRequest bool) {
@@ -333,7 +332,11 @@ func (c *Controller) getNtopData(req *http.Request, target, ifName string) (json
 
 	raw, err := getRawJsonFromNtopResponse(body)
 	if err != nil {
-		c.requestMetrics.countError(target, ifName, reasonParse)
+		reason := reasonParse
+		if errors.Is(err, errNoPayload) {
+			reason = reasonEmpty
+		}
+		c.requestMetrics.countError(target, ifName, reason)
 		return nil, fmt.Errorf("failed to parse %s response from ntopng: %v%s", target, err, responseSuffix(body))
 	}
 	return raw, nil

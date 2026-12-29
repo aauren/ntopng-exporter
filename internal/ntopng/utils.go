@@ -37,6 +37,11 @@ func getRawJsonFromNtopResponse(body *[]byte) (json.RawMessage, error) {
 			ntopResponse.RcStr)
 	}
 
+	// A valid empty list is still a payload, whereas a missing or null one means that ntopng didn't answer us
+	if len(ntopResponse.Rsp) == 0 || string(ntopResponse.Rsp) == "null" {
+		return nil, errNoPayload
+	}
+
 	return ntopResponse.Rsp, nil
 }
 

@@ -18,6 +18,8 @@ const (
 	DefaultMetricServePort = 3001
 	DefaultRequestTimeout  = 30 * time.Second
 	DefaultParallelWorkers = 1
+	// DefaultStaleIntervals is how many scrape intervals we keep data around for after its last success
+	DefaultStaleIntervals = 3
 )
 
 var (
@@ -36,6 +38,7 @@ type ntopng struct {
 	AuthMethod      string
 	ScrapeInterval  string
 	RequestTimeout  string
+	StaleAfter      string
 	ScrapeTargets   []string
 	AllowUnsafeTLS  bool
 	ParallelWorkers int
@@ -90,6 +93,7 @@ func parseConfig(v *viper.Viper) (Config, error) {
 	// We have to register the scrapeInterval default before GetDuration so that it can fall back to it, an
 	// unparsable user value comes back as 0 here and gets rejected properly by validate() later on
 	v.SetDefault("ntopng.requestTimeout", defaultRequestTimeout(v.GetDuration("ntopng.scrapeInterval")).String())
+	v.SetDefault("ntopng.staleAfter", (DefaultStaleIntervals * v.GetDuration("ntopng.scrapeInterval")).String())
 	v.SetDefault("metric.serve.ip", "0.0.0.0")
 	v.SetDefault("metric.serve.port", DefaultMetricServePort)
 	v.SetDefault("ntopng.scrapeTargets", "all")
@@ -168,6 +172,13 @@ func (c *Config) validate() error {
 			c.Ntopng.RequestTimeout, c.Ntopng.ScrapeInterval, scrapeInterval)
 		c.Ntopng.RequestTimeout = scrapeInterval.String()
 	}
+	staleAfter, err := time.ParseDuration(c.Ntopng.StaleAfter)
+	if err != nil {
+		return fmt.Errorf("was not able to parse configured staleAfter: %s - %v", c.Ntopng.StaleAfter, err)
+	}
+	if staleAfter < 0 {
+		return fmt.Errorf("ntopng staleAfter must not be negative")
+	}
 	if c.Ntopng.ParallelWorkers < 1 {
 		return fmt.Errorf("ntopng parallelWorkers must be at least 1, got: %d", c.Ntopng.ParallelWorkers)
 	}
@@ -197,9 +208,9 @@ func (c Config) String() string {
 func (n ntopng) String() string {
 	return fmt.Sprintf(
 		"\t%s: '%s'/*HIDDEN* - %s - Allow Unsafe TLS? %t\n\tScrape Interval: %s\n\tRequest Timeout: %s"+
-			"\n\tScrape Targets: %s\n\tParallel Workers: %d",
+			"\n\tStale After: %s\n\tScrape Targets: %s\n\tParallel Workers: %d",
 		n.EndPoint, n.User, n.AuthMethod, n.AllowUnsafeTLS, n.ScrapeInterval, n.RequestTimeout,
-		n.ScrapeTargets, n.ParallelWorkers)
+		n.StaleAfter, n.ScrapeTargets, n.ParallelWorkers)
 }
 
 func (h host) String() string {
