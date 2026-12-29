@@ -37,10 +37,8 @@ type Controller struct {
 	httpClient     *http.Client
 	ifList         map[string]int
 	requestMetrics *requestMetrics
-	HostList       map[hostKey]ntopHost
-	InterfaceList  map[string]ntopInterfaceFull
-	L7ProtocolList map[string]ntopL7Protocol
-	ListRWMutex    *sync.RWMutex
+	snapshots      snapshots
+	snapshotMutex  *sync.RWMutex
 }
 
 func CreateController(ctx context.Context, myConfig *config.Config, requestTimeout time.Duration) Controller {
@@ -49,7 +47,7 @@ func CreateController(ctx context.Context, myConfig *config.Config, requestTimeo
 	controller.ctx = ctx
 	controller.httpClient = getHttpClient(myConfig.Ntopng.AllowUnsafeTLS, requestTimeout)
 	controller.requestMetrics = newRequestMetrics()
-	controller.ListRWMutex = &sync.RWMutex{}
+	controller.snapshotMutex = &sync.RWMutex{}
 	return controller
 }
 
@@ -102,16 +100,16 @@ func (c *Controller) ScrapeAllConfiguredTargets() {
 	}
 	_ = group.Wait()
 
-	c.ListRWMutex.Lock()
-	defer c.ListRWMutex.Unlock()
+	c.snapshotMutex.Lock()
+	defer c.snapshotMutex.Unlock()
 	if scrapeHosts {
-		c.HostList = tempNtopHosts
+		c.snapshots.hosts = tempNtopHosts
 	}
 	if scrapeInterfaces {
-		c.InterfaceList = tempNtopInterfaces
+		c.snapshots.interfaces = tempNtopInterfaces
 	}
 	if scrapeL7 {
-		c.L7ProtocolList = tempL7Protocols
+		c.snapshots.l7Protocols = tempL7Protocols
 	}
 }
 

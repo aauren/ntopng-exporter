@@ -140,9 +140,7 @@ func (c *interfaceCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *interfaceCollector) Collect(ch chan<- prometheus.Metric) {
-	c.ntopNGController.ListRWMutex.RLock()
-	defer c.ntopNGController.ListRWMutex.RUnlock()
-	for _, myIf := range c.ntopNGController.InterfaceList {
+	for myIf := range c.ntopNGController.Interfaces() {
 		var interfaceLabelValues = []string{myIf.IfName, myIf.IfID}
 		ch <- prometheus.MustNewConstMetric(c.alertedFlows, prometheus.GaugeValue, myIf.AlertedFlows,
 			interfaceLabelValues...)
