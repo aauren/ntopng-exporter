@@ -227,8 +227,6 @@ go test ./...
 
 ## Testing
 
-**Note:** This project currently has no automated tests. When adding tests:
-
 ### Running Tests
 
 ```bash
@@ -257,6 +255,17 @@ go tool cover -html=coverage.out
 ```
 
 This opens an HTML page showing exactly which lines are covered by tests.
+
+### Running Benchmarks
+
+If you're changing how hosts are scraped or collected, you'll want to run the host benchmarks before and after:
+
+```bash
+go test ./internal/... -run '^$' -bench Host -benchmem
+```
+
+They use generated hosts, so you don't need a running ntopng. The 100,000 host cases take a while, so if you only want
+to check that the benchmarks still work, add `-benchtime=1x` to do a single pass.
 
 ### Writing Tests
 
@@ -578,7 +587,7 @@ go build -v ./...
 # Run linters
 golangci-lint run
 
-# Run tests (when tests exist)
+# Run tests
 go test ./...
 
 # Test the application (if applicable)
@@ -843,7 +852,7 @@ dlv exec ./ntopng-exporter
 
 We welcome contributions! Before submitting a PR:
 
-1. Ensure all tests pass (when tests exist)
+1. Ensure all tests pass
 2. Run `golangci-lint run` and fix all issues
 3. Follow the code style guidelines
 4. Update documentation if needed
