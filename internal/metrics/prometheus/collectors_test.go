@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,9 @@ func scrapeFixture(t *testing.T, cfg *config.Config) *ntopng.Controller {
 		"/lua/rest/v2/get/interface/data.lua": `{"ifname":"eth0","ifid":"7","throughput":{
 			"download":{"pps":11,"bps":1100},"upload":{"pps":23,"bps":2300}}}`,
 		"/lua/rest/v2/get/host/custom_data.lua": `[{"ip":"192.0.2.1","ifid":7,"vlan":42,
-			"mac":"02:00:00:00:00:01","name":"router","packets.rcvd":31,"packets.sent":47,"dns":{
+			"mac":"02:00:00:00:00:01","name":"router","packets.rcvd":31,"packets.sent":47,
+			"bytes.rcvd":53,"bytes.sent":59,"active_flows.as_client":61,"active_flows.as_server":67,
+			"total_flows.as_client":71,"total_flows.as_server":73,"num_alerts":79,"total_alerts":83,"dns":{
 			"rcvd":{"num_queries":101,"num_replies_ok":102,"num_replies_error":103,"queries":{
 				"num_a":104,"num_aaaa":105,"num_any":106,"num_cname":107,"num_mx":108,
 				"num_ns":109,"num_other":110,"num_ptr":111,"num_soa":112,"num_txt":113}},
@@ -84,7 +87,7 @@ func TestInterfaceThroughput(t *testing.T) {
 	}, got)
 }
 
-func TestHostPackets(t *testing.T) {
+func TestHostMetrics(t *testing.T) {
 	t.Parallel()
 	for _, exclude := range []bool{false, true} {
 		t.Run(fmt.Sprintf("excludeDNSMetrics=%t", exclude), func(t *testing.T) {
@@ -98,27 +101,36 @@ func TestHostPackets(t *testing.T) {
 			require.NoError(t, err)
 
 			got := make(map[string]float64)
-			var hasDNS bool
+			var gotDNS, wantDNS []string
 			for _, family := range families {
-				switch family.GetName() {
-				case "ntopng_host_total_dns_queries":
-					hasDNS = true
-				case "ntopng_host_packets_rcvd", "ntopng_host_packets_sent":
-					require.Len(t, family.GetMetric(), 1)
-					metric := family.GetMetric()[0]
-					got[family.GetName()] = metric.GetCounter().GetValue()
-					labels := make(map[string]string)
-					for _, label := range metric.GetLabel() {
-						labels[label.GetName()] = label.GetValue()
-					}
-					assert.Equal(t, map[string]string{
-						"ip": "192.0.2.1", "ifname": testIfName, "vlan": "42",
-						"mac": "02:00:00:00:00:01", "name": "router",
-					}, labels)
+				if strings.Contains(family.GetName(), "dns") {
+					gotDNS = append(gotDNS, family.GetName())
+					continue
 				}
+				require.Len(t, family.GetMetric(), 1)
+				metric := family.GetMetric()[0]
+				// The type is part of the key, and the getter for the other type reads as 0
+				got[family.GetType().String()+" "+family.GetName()] = metric.GetCounter().GetValue() + metric.GetGauge().GetValue()
+				labels := make(map[string]string)
+				for _, label := range metric.GetLabel() {
+					labels[label.GetName()] = label.GetValue()
+				}
+				assert.Equal(t, map[string]string{
+					"ip": "192.0.2.1", "ifname": testIfName, "vlan": "42",
+					"mac": "02:00:00:00:00:01", "name": "router",
+				}, labels)
 			}
-			assert.Equal(t, !exclude, hasDNS)
-			assert.Equal(t, map[string]float64{"ntopng_host_packets_rcvd": 31, "ntopng_host_packets_sent": 47}, got)
+			if !exclude {
+				wantDNS = []string{"ntopng_host_total_dns_queries", "ntopng_host_total_dns_replies", "ntopng_host_dns_queries_by_type"}
+			}
+			assert.ElementsMatch(t, wantDNS, gotDNS)
+			assert.Equal(t, map[string]float64{
+				"COUNTER ntopng_host_packets_rcvd": 31, "COUNTER ntopng_host_packets_sent": 47,
+				"COUNTER ntopng_host_bytes_rcvd": 53, "COUNTER ntopng_host_bytes_sent": 59,
+				"GAUGE ntopng_host_active_client_flows": 61, "GAUGE ntopng_host_active_server_flows": 67,
+				"COUNTER ntopng_host_total_client_flows": 71, "COUNTER ntopng_host_total_server_flows": 73,
+				"GAUGE ntopng_host_num_alerts": 79, "COUNTER ntopng_host_total_alerts": 83,
+			}, got)
 		})
 	}
 }

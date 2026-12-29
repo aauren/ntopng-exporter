@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,6 +143,48 @@ func TestScrapeHostEndpointKeepsHostPerInterfaceAndVLAN(t *testing.T) {
 		require.Truef(t, ok, "%s: expected map entry to be present", ck.name)
 		assert.Equalf(t, ck.wantBytes, got.BytesSent, "%s: bytes sent", ck.name)
 		assert.Equalf(t, ck.wantIf, got.IfName, "%s: resolved interface name", ck.name)
+	}
+}
+
+func TestScrapeHostEndpointRequestedFields(t *testing.T) {
+	t.Parallel()
+	const ifID = 7
+	fieldsWithoutDNS := []string{
+		"ip", "ifid", "vlan", "mac", "name", "bytes.sent", "bytes.rcvd", "packets.sent", "packets.rcvd",
+		"active_flows.as_client", "active_flows.as_server", "total_flows.as_client", "total_flows.as_server",
+		"num_alerts", "total_alerts",
+	}
+	for exclude, wantFields := range map[bool][]string{
+		false: append([]string{"dns"}, fieldsWithoutDNS...),
+		true:  fieldsWithoutDNS,
+	} {
+		t.Run(fmt.Sprintf("excludeDNSMetrics=%t", exclude), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					IfID       int    `json:"ifid"`
+					FieldAlias string `json:"field_alias"`
+				}
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.NoError(t, json.Unmarshal(body, &payload))
+				assert.Equal(t, ifID, payload.IfID)
+				// Newer ntopng versions reject repeated fields, and ElementsMatch fails on those and on empty ones
+				assert.ElementsMatch(t, wantFields, strings.Split(payload.FieldAlias, ","))
+				_, err = w.Write([]byte(`{"rc_str":"OK","rsp":[]}`))
+				assert.NoError(t, err)
+			}))
+			defer server.Close()
+
+			myConfig := &config.Config{}
+			myConfig.Ntopng.EndPoint = server.URL
+			myConfig.Ntopng.AuthMethod = testAuthMethod
+			myConfig.Metric.ExcludeDNSMetrics = exclude
+			c := CreateController(t.Context(), myConfig, config.DefaultRequestTimeout)
+			c.ifList = map[string]int{testIfName: ifID}
+			_, err := c.scrapeHostEndpoint(t.Context(), ifID)
+			require.NoError(t, err)
+		})
 	}
 }
 
