@@ -98,8 +98,7 @@ documentation pass linting before pushing.
 
 ## Testing
 
-**Note:** This project currently has no test files. However, the CI pipeline runs `go test` to ensure the framework is
-in place. When adding tests:
+Tests live next to the code they cover, and CI runs them too:
 
 ```bash
 # Run all tests
