@@ -39,7 +39,7 @@ go run ntopng-exporter.go
 docker build .
 
 # Build with custom base images
-docker build --build-arg BUILDTIME_BASE=golang:1.26.4 \
+docker build --build-arg BUILDTIME_BASE=golang:1.27.5 \
              --build-arg RUNTIME_BASE=gcr.io/distroless/static .
 ```
 
