@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aauren/ntopng-exporter/internal/config"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aauren/ntopng-exporter/internal/config"
 )
 
 const (
@@ -190,6 +192,45 @@ func TestScrapeHostEndpointRequestedFields(t *testing.T) {
 			c.ifList = map[string]int{testIfName: ifID}
 			_, err := c.scrapeHostEndpoint(t.Context(), ifID)
 			require.NoError(t, err)
+		})
+	}
+}
+
+// TestScrapeHostEndpointAcceptsLooseJSON pins what we tolerate from ntopng, because a stricter decoder would either
+// reject these responses or silently leave fields empty.
+func TestScrapeHostEndpointAcceptsLooseJSON(t *testing.T) {
+	t.Parallel()
+	const host = `{"ip":"192.168.1.10","ifid":1,"bytes.sent":5}`
+	tests := []struct {
+		name     string
+		body     string
+		wantName string
+	}{
+		{"code after the hosts", `{"rsp":[` + host + `],"rc_str":"OK"}`, ""},
+		{"trailing newline", `{"rc_str":"OK","rsp":[` + host + `]}` + "\n", ""},
+		{"envelope names in another case", `{"RC_STR":"OK","Rsp":[` + host + `]}`, ""},
+		{"host names in another case", `{"rc_str":"OK","rsp":[{"Ip":"192.168.1.10","IFID":1,"Bytes.Sent":5}]}`, ""},
+		{"repeated envelope keys", `{"rc_str":"NOT_GRANTED","rsp":[{"ip":"192.0.2.1"}],"rc_str":"OK","rsp":[` + host + `]}`, ""},
+		{"repeated host keys", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ip":"192.168.1.10","ifid":1,"bytes.sent":1,"bytes.sent":5}]}`, ""},
+		{"invalid UTF-8", `{"rc_str":"OK","rsp":[{"ip":"192.168.1.10","ifid":1,"bytes.sent":5,"name":"a` + "\xff" + `b"}]}`, "a\uFFFDb"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(respond(tt.body))
+			defer server.Close()
+
+			c := CreateController(t.Context(), &config.Config{}, config.DefaultRequestTimeout)
+			c.config.Ntopng.EndPoint = server.URL
+			c.config.Ntopng.AuthMethod = testAuthMethod
+			c.ifList = map[string]int{testIfName: 1}
+
+			hosts, err := c.scrapeHostEndpoint(t.Context(), 1)
+			require.NoError(t, err)
+			assert.Equal(t, map[hostKey]*ntopHost{
+				{IP: testHostIP, IfID: 1}: {IP: testHostIP, IfID: 1, IfName: testIfName, BytesSent: 5, Name: tt.wantName},
+			}, hosts)
+			assert.Zero(t, testutil.CollectAndCount(c.requestMetrics.errors))
 		})
 	}
 }

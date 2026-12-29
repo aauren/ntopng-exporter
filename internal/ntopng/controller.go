@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -200,8 +201,8 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (m
 		return nil, err
 	}
 	var hostList []*ntopHost
-	if err = json.Unmarshal(rawHosts, &hostList); err != nil {
-		// Unmarshal zeroes the fields it can't decode, and a counter that drops to 0 looks like a reset to
+	if err = jsonv2.Unmarshal(rawHosts, &hostList, jsonOptions); err != nil {
+		// A partial decode can leave counters at 0, and a counter that drops to 0 looks like a reset to
 		// Prometheus, so we can't use any part of this response
 		c.requestMetrics.countError(config.HostScrape, ifName, reasonParse)
 		return nil, fmt.Errorf("was not able to parse hosts from ntopng: %w", err)

@@ -74,6 +74,10 @@ func TestRequestMetricsRecordOutcomes(t *testing.T) {
 			},
 		},
 		{
+			name:    "repeated code in another case before a newline is accepted",
+			handler: respond(`{"rc_str":"NOT_GRANTED","rsp":[],"RC_STR":"OK"}` + "\n"),
+		},
+		{
 			name: "non-200 counts as an http status error",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, "boom", http.StatusInternalServerError)
@@ -204,24 +208,32 @@ func TestRequestMetricsCountCycleDeadline(t *testing.T) {
 // TestRequestMetricsCountHostResponseErrors checks that we count each failed request only once.
 func TestRequestMetricsCountHostResponseErrors(t *testing.T) {
 	t.Parallel()
+	const rejected = "Response code: 'NOT_GRANTED'"
 	tests := []struct {
 		name       string
-		payload    string
+		body       string
 		wantReason string
+		wantText   string
 	}{
-		{"valid empty list", `,"rsp":[]`, ""},
-		{"null payload", `,"rsp":null`, reasonEmpty},
-		{"missing payload", ``, reasonEmpty},
-		{"wrong payload type", `,"rsp":{}`, reasonParse},
-		{"partially decoded host", `,"rsp":[{"ip":"192.0.2.1","ifid":1},{"ip":"192.0.2.2","ifid":1,"bytes.sent":"invalid"}]`, reasonParse},
-		{"null host", `,"rsp":[{"ip":"192.0.2.1","ifid":1},null]`, reasonParse},
+		{"valid empty list", `{"rc_str":"OK","rsp":[]}`, "", ""},
+		{"null payload", `{"rc_str":"OK","rsp":null}`, reasonEmpty, ""},
+		{"missing payload", `{"rc_str":"OK"}`, reasonEmpty, ""},
+		{"wrong payload type", `{"rc_str":"OK","rsp":{}}`, reasonParse, ""},
+		{"partially decoded host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},` +
+			`{"ip":"192.0.2.2","ifid":1,"bytes.sent":"invalid"}]}`, reasonParse, ""},
+		{"null host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},null]}`, reasonParse, ""},
+		{"truncated after a complete host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},`, reasonParse, ""},
+		{"only the final brace missing", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1}]`, reasonParse, ""},
+		{"trailing garbage", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1}]}x`, reasonParse, ""},
+		{"second object", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1}]}{"rc_str":"OK","rsp":[]}`, reasonParse, ""},
+		{"error code with an object payload", `{"rc_str":"NOT_GRANTED","rsp":{}}`, reasonParse, rejected},
+		{"error code after the hosts", `{"rsp":[{"ip":"192.0.2.1","ifid":1}],"rc_str":"NOT_GRANTED"}`, reasonParse, rejected},
+		{"repeated code ending in an error", `{"rc_str":"OK","rsp":[],"rc_str":"NOT_GRANTED"}`, reasonParse, rejected},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"rc_str":"OK"%s}`, tt.payload)
-			}))
+			server := httptest.NewServer(respond(tt.body))
 			defer server.Close()
 
 			c := CreateController(context.Background(), &config.Config{}, config.DefaultRequestTimeout)
@@ -237,7 +249,7 @@ func TestRequestMetricsCountHostResponseErrors(t *testing.T) {
 				assert.Zero(t, testutil.CollectAndCount(c.requestMetrics.errors))
 				return
 			}
-			require.Error(t, err)
+			require.ErrorContains(t, err, tt.wantText)
 			assert.Equal(t, 1, testutil.CollectAndCount(c.requestMetrics.errors))
 			assert.Equal(t, 1.0, testutil.ToFloat64(
 				c.requestMetrics.errors.WithLabelValues(testIfName, config.HostScrape, tt.wantReason)))
