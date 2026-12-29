@@ -68,7 +68,7 @@ func (s snapshot[K, V]) after(result scrapeResult[K, V], now time.Time, staleAft
 type targetSnapshots[K comparable, V any] map[string]snapshot[K, V]
 
 type snapshots struct {
-	hosts       targetSnapshots[hostKey, ntopHost]
+	hosts       targetSnapshots[hostKey, *ntopHost]
 	interfaces  targetSnapshots[string, ntopInterfaceFull]
 	l7Protocols targetSnapshots[string, ntopL7Protocol]
 }
@@ -137,8 +137,8 @@ func (c *Controller) currentSnapshots() snapshots {
 }
 
 // Hosts returns the hosts that were published at the time of the call. We never hold the lock while the
-// caller iterates, so a slow consumer can't delay the next scrape cycle.
-func (c *Controller) Hosts() iter.Seq[ntopHost] {
+// caller iterates, so a slow consumer can't delay the next scrape cycle. The hosts are shared, so don't change them.
+func (c *Controller) Hosts() iter.Seq[*ntopHost] {
 	return c.currentSnapshots().hosts.all(c.now(), c.staleAfter)
 }
 

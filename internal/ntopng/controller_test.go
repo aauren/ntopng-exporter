@@ -70,21 +70,26 @@ func TestScrapeHostEndpointKeepsHostPerInterfaceAndVLAN(t *testing.T) {
 	const (
 		localIfID    = 1
 		vlanIfID     = 2
+		unknownIfID  = 99
 		localIfName  = testIfName
 		vlanIfName   = "eth1"
 		localBytes   = 1000.0
 		crossIfBytes = 50.0
 		vlanBytes    = 75.0
+		unknownBytes = 25.0
 		taggedVLAN   = 20
 	)
 	// Keyed by the ifid the stub is asked about, so each scrape returns that interface's view.
 	responses := map[int][]ntopHost{
 		localIfID: {
+			// The last one has to win when ntopng repeats a host
+			{IP: testHostIP, IfID: localIfID, VLAN: 0, BytesSent: 1},
 			{IP: testHostIP, IfID: localIfID, VLAN: 0, BytesSent: localBytes},
 		},
 		vlanIfID: {
 			{IP: testHostIP, IfID: vlanIfID, VLAN: 0, BytesSent: crossIfBytes},
 			{IP: testHostIP, IfID: vlanIfID, VLAN: taggedVLAN, BytesSent: vlanBytes},
+			{IP: testHostIP, IfID: unknownIfID, VLAN: 0, BytesSent: unknownBytes},
 		},
 	}
 
@@ -124,9 +129,9 @@ func TestScrapeHostEndpointKeepsHostPerInterfaceAndVLAN(t *testing.T) {
 	vlanHosts, err := c.scrapeHostEndpoint(context.Background(), vlanIfID)
 	require.NoError(t, err)
 	require.Len(t, hosts, 1)
-	require.Len(t, vlanHosts, 2, "every (ip, ifid, vlan) combination should be retained")
+	require.Len(t, vlanHosts, 3, "every (ip, ifid, vlan) combination should be retained")
 	maps.Copy(hosts, vlanHosts)
-	require.Len(t, hosts, 3, "keys should stay distinct across interfaces")
+	require.Len(t, hosts, 4, "keys should stay distinct across interfaces")
 
 	checks := []struct {
 		name      string
@@ -137,6 +142,7 @@ func TestScrapeHostEndpointKeepsHostPerInterfaceAndVLAN(t *testing.T) {
 		{"local interface retained", hostKey{IP: testHostIP, IfID: localIfID, VLAN: 0}, localBytes, localIfName},
 		{"same ip on second interface retained", hostKey{IP: testHostIP, IfID: vlanIfID, VLAN: 0}, crossIfBytes, vlanIfName},
 		{"same ip and interface on tagged vlan retained", hostKey{IP: testHostIP, IfID: vlanIfID, VLAN: taggedVLAN}, vlanBytes, vlanIfName},
+		{"unknown interface named by its id", hostKey{IP: testHostIP, IfID: unknownIfID, VLAN: 0}, unknownBytes, "99"},
 	}
 	for _, ck := range checks {
 		got, ok := hosts[ck.key]
