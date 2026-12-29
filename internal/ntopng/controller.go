@@ -21,7 +21,7 @@ import (
 
 const (
 	luaRestV2Get     = "/lua/rest/v2/get"
-	hostCustomFields = `ip,bytes.sent,bytes.rcvd,active_flows.as_client,active_flows.as_server,dns,` +
+	hostCustomFields = `ip,bytes.sent,bytes.rcvd,active_flows.as_client,active_flows.as_server,` +
 		`num_alerts,mac,total_flows.as_client,total_flows.as_server,vlan,total_alerts,name,ifid,` +
 		`packets.rcvd,packets.sent`
 	hostCustomPath    = "/host/custom_data.lua"
@@ -184,7 +184,11 @@ func queueScrapes[K comparable, V any](ctx context.Context, c *Controller, group
 func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (map[hostKey]ntopHost, error) {
 	ifName := c.resolveIfNameOrID(interfaceId)
 	endpoint := fmt.Sprintf("%s%s%s", c.config.Ntopng.EndPoint, luaRestV2Get, hostCustomPath)
-	payload := []byte(fmt.Sprintf(`{"ifid": %d, "field_alias": "%s"}`, interfaceId, hostCustomFields))
+	fields := hostCustomFields
+	if !c.config.Metric.ExcludeDNSMetrics {
+		fields += ",dns"
+	}
+	payload := []byte(fmt.Sprintf(`{"ifid": %d, "field_alias": "%s"}`, interfaceId, fields))
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(payload))
 	if err != nil {
 		return nil, err

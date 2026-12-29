@@ -158,8 +158,7 @@ func newStubbedController(tb testing.TB, hosts, interfaces int, dns, subnets boo
 func TestHostFixture(t *testing.T) {
 	t.Parallel()
 	const count = 1000
-	withoutDNS := strings.Replace(hostCustomFields, "dns,", "", 1)
-	for fields, wantDNS := range map[string]int{"dns," + withoutDNS: 480, withoutDNS: 0} {
+	for fields, wantDNS := range map[string]int{"dns," + hostCustomFields: 480, hostCustomFields: 0} {
 		body, err := renderHosts(count, fmt.Appendf(nil, `{"ifid":%d,"field_alias":"%s"}`, benchIfID, fields))
 		require.NoError(t, err)
 		var response struct{ Rsp []map[string]json.RawMessage }
@@ -167,7 +166,7 @@ func TestHostFixture(t *testing.T) {
 		require.Equal(t, count, len(response.Rsp))
 		for _, host := range response.Rsp {
 			delete(host, "dns")
-			require.ElementsMatch(t, strings.Split(withoutDNS, ","), slices.Collect(maps.Keys(host)))
+			require.ElementsMatch(t, strings.Split(hostCustomFields, ","), slices.Collect(maps.Keys(host)))
 		}
 		require.Equal(t, wantDNS, bytes.Count(body, []byte(`"dns":{`)), "hosts with a dns object")
 		for _, key := range []string{"num_queries", "num_replies_ok", "num_replies_error", "num_a", "num_txt"} {
