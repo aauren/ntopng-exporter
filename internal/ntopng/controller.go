@@ -87,7 +87,7 @@ func (c *Controller) ScrapeAllConfiguredTargets() {
 	// All enabled targets share one worker pool so parallelWorkers caps concurrency globally. We publish
 	// every target in one step at the end, disabled ones have no results and so stay empty.
 	group := c.newScrapeGroup()
-	var hosts []scrapeResult[hostKey, ntopHost]
+	var hosts []scrapeResult[hostKey, *ntopHost]
 	var interfaces []scrapeResult[string, ntopInterfaceFull]
 	var l7Protocols []scrapeResult[string, ntopL7Protocol]
 	if c.isTargetEnabled(config.HostScrape) {
@@ -181,7 +181,7 @@ func queueScrapes[K comparable, V any](ctx context.Context, c *Controller, group
 	return results
 }
 
-func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (map[hostKey]ntopHost, error) {
+func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (map[hostKey]*ntopHost, error) {
 	ifName := c.resolveIfNameOrID(interfaceId)
 	endpoint := fmt.Sprintf("%s%s%s", c.config.Ntopng.EndPoint, luaRestV2Get, hostCustomPath)
 	fields := hostCustomFields
@@ -199,7 +199,7 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (m
 	if err != nil {
 		return nil, err
 	}
-	var hostList []ntopHost
+	var hostList []*ntopHost
 	if err = json.Unmarshal(rawHosts, &hostList); err != nil {
 		// Unmarshal zeroes the fields it can't decode, and a counter that drops to 0 looks like a reset to
 		// Prometheus, so we can't use any part of this response
@@ -213,9 +213,9 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (m
 			parsedSubnets = append(parsedSubnets, parsedSubnet)
 		}
 	}
-	hosts := make(map[hostKey]ntopHost, len(hostList))
+	hosts := make(map[hostKey]*ntopHost, len(hostList))
 	for _, myHost := range hostList {
-		if myHost.IP == "" {
+		if myHost == nil || myHost.IP == "" {
 			c.requestMetrics.countError(config.HostScrape, ifName, reasonParse)
 			return nil, fmt.Errorf("ntopng returned a host without an IP")
 		}
