@@ -47,6 +47,11 @@ Modify the default config in any way that you need, and then copy it to one of t
 - `/etc/ntopng-exporter/ntopng-exporter.yaml`
 - `./config/ntopng-exporter.yaml` (where `./` indicates the working directory that ntopng-exporter is using)
 
+**Note:** `metric.serve.ip` has to be an IP address (IPv4 or IPv6), and `metric.serve.port` has to be between 1 and
+65535. Hostnames like `localhost` and a blank `ip` aren't accepted anymore, so ntopng-exporter will refuse to start
+with a config that has either of those. Use `127.0.0.1` or `::1` in place of `localhost`, and `0.0.0.0` (the default
+when `ip` is left out entirely) to listen on all interfaces.
+
 If you configure authentication options for ntopng-exporter, then your config file will contain sensitive information.
 As such, it is recommended that users change the permissions of the config file so that it is not widely readable:
 

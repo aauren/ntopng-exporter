@@ -22,5 +22,5 @@ metric:
   - "224.0.0.0/4"
   excludeDNSMetrics: false # set to true, if you don't care about DNS metrics (also reduces number of metrics) (default: false)
   serve:
-    ip: 0.0.0.0 # IP to serve metrics on, 0.0.0.0 is all interfaces (default: 0.0.0.0)
+    ip: 0.0.0.0 # IP to serve metrics on, 0.0.0.0 is all interfaces, must be an IP address rather than a hostname (default: 0.0.0.0)
     port: 3001 # port to serve metrics on (default: 3001)
