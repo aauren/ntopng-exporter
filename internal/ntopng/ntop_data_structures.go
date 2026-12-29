@@ -51,8 +51,8 @@ type ntopDNS struct {
 
 type NtopDNSSub struct {
 	NumQueries      float64        `json:"num_queries"`
-	NumRepliesError float64        `json:"num_replies error"`
-	NumRepliesOK    float64        `json:"num_replies ok"`
+	NumRepliesError float64        `json:"num_replies_error"`
+	NumRepliesOK    float64        `json:"num_replies_ok"`
 	Queries         ntopDNSQueries `json:"queries"`
 }
 

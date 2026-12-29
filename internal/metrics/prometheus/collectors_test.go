@@ -24,7 +24,13 @@ func scrapeFixture(t *testing.T, cfg *config.Config) *ntopng.Controller {
 		"/lua/rest/v2/get/interface/data.lua": `{"ifname":"eth0","ifid":"7","throughput":{
 			"download":{"pps":11,"bps":1100},"upload":{"pps":23,"bps":2300}}}`,
 		"/lua/rest/v2/get/host/custom_data.lua": `[{"ip":"192.0.2.1","ifid":7,"vlan":42,
-			"mac":"02:00:00:00:00:01","name":"router","packets.rcvd":31,"packets.sent":47}]`,
+			"mac":"02:00:00:00:00:01","name":"router","packets.rcvd":31,"packets.sent":47,"dns":{
+			"rcvd":{"num_queries":101,"num_replies_ok":102,"num_replies_error":103,"queries":{
+				"num_a":104,"num_aaaa":105,"num_any":106,"num_cname":107,"num_mx":108,
+				"num_ns":109,"num_other":110,"num_ptr":111,"num_soa":112,"num_txt":113}},
+			"sent":{"num_queries":201,"num_replies_ok":202,"num_replies_error":203,"queries":{
+				"num_a":204,"num_aaaa":205,"num_any":206,"num_cname":207,"num_mx":208,
+				"num_ns":209,"num_other":210,"num_ptr":211,"num_soa":212,"num_txt":213}}}}]`,
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := responses[r.URL.Path]
@@ -113,6 +119,44 @@ func TestHostPackets(t *testing.T) {
 			}
 			assert.Equal(t, !exclude, hasDNS)
 			assert.Equal(t, map[string]float64{"ntopng_host_packets_rcvd": 31, "ntopng_host_packets_sent": 47}, got)
+		})
+	}
+}
+
+func TestHostDNS(t *testing.T) {
+	t.Parallel()
+	var cfg config.Config
+	cfg.Ntopng.ScrapeTargets = []string{config.HostScrape}
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(NewNtopNGHostCollector(scrapeFixture(t, &cfg), &cfg))
+	families, err := reg.Gather()
+	require.NoError(t, err)
+
+	got := make(map[string]map[string]float64)
+	for _, family := range families {
+		values := make(map[string]float64)
+		for _, metric := range family.GetMetric() {
+			labels := make(map[string]string)
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			values[labels["direction"]+" "+labels["status"]+labels["record_type"]] = metric.GetCounter().GetValue()
+		}
+		got[family.GetName()] = values
+	}
+	for name, want := range map[string]map[string]float64{
+		"ntopng_host_total_dns_queries": {"received ": 101, "sent ": 201},
+		"ntopng_host_total_dns_replies": {"received ok": 102, "received error": 103, "sent ok": 202, "sent error": 203},
+		"ntopng_host_dns_queries_by_type": {
+			"received A": 104, "received AAAA": 105, "received ANY": 106, "received CNAME": 107, "received MX": 108,
+			"received NS": 109, "received OTHER": 110, "received PTR": 111, "received SOA": 112, "received TXT": 113,
+			"sent A": 204, "sent AAAA": 205, "sent ANY": 206, "sent CNAME": 207, "sent MX": 208,
+			"sent NS": 209, "sent OTHER": 210, "sent PTR": 211, "sent SOA": 212, "sent TXT": 213,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, got[name])
 		})
 	}
 }
