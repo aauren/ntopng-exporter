@@ -1,14 +1,55 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const thirtySeconds = "30s"
+
+func TestMetricServe(t *testing.T) {
+	const base = "ntopng: {authMethod: none}\nhost: {interfacesToMonitor: [eth0]}\n"
+	const invalidPort = "metric.serve.port must be between 1 and 65535"
+	for _, tt := range []struct {
+		name, yaml, address, wantErr string
+	}{
+		{"defaults", "", "0.0.0.0:3001", ""},
+		{"IPv4", "ip: 192.0.2.1, port: 1", "192.0.2.1:1", ""},
+		{"IPv6", "ip: '2001:db8::1', port: 65535", "[2001:db8::1]:65535", ""},
+		{"default port", "ip: 127.0.0.1", "127.0.0.1:3001", ""},
+		{"default IP", "port: 8080", "0.0.0.0:8080", ""},
+		{"empty IP", "ip: ''", "", "metric.serve.ip"},
+		{"partial IP", "ip: 127.0", "", "metric.serve.ip"},
+		{"negative port", "port: -1", "", invalidPort},
+		{"zero port", "port: 0", "", invalidPort},
+		{"large port", "port: 65536", "", invalidPort},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "ntopng-exporter.yaml")
+			data := base
+			if tt.yaml != "" {
+				data += "metric: {serve: {" + tt.yaml + "}}\n"
+			}
+			require.NoError(t, os.WriteFile(file, []byte(data), 0600))
+			v := viper.New()
+			v.SetConfigFile(file)
+			cfg, err := parseConfig(v)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.address, cfg.Metric.Serve.Address())
+		})
+	}
+}
 
 func TestValidateRequestTimeout(t *testing.T) {
 	t.Parallel()
@@ -60,7 +101,7 @@ func TestValidateRequestTimeout(t *testing.T) {
 				},
 				Host: host{InterfacesToMonitor: []string{"eth0"}},
 				Metric: metric{
-					Serve: metricServe{IP: "0.0.0.0"},
+					Serve: metricServe{IP: "0.0.0.0", Port: DefaultMetricServePort},
 				},
 			}
 

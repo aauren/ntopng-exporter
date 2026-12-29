@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/spf13/viper"
@@ -56,6 +56,11 @@ type metricServe struct {
 	Port int
 }
 
+// Address returns the TCP address for the metrics listener.
+func (ms metricServe) Address() string {
+	return net.JoinHostPort(ms.IP, strconv.Itoa(ms.Port))
+}
+
 type Config struct {
 	Ntopng ntopng
 	Host   host
@@ -63,33 +68,36 @@ type Config struct {
 }
 
 func ParseConfig() (Config, error) {
-	// Configure paths and read config
-	var config Config
-	viper.SetConfigName("ntopng-exporter")
-	viper.SetConfigType("yaml")
-	viper.AddConfigPath("$HOME/.ntopng-exporter")
-	viper.AddConfigPath("/etc/ntopng-exporter/")
-	viper.AddConfigPath("./config")
+	v := viper.New()
+	v.SetConfigName("ntopng-exporter")
+	v.SetConfigType("yaml")
+	v.AddConfigPath("$HOME/.ntopng-exporter")
+	v.AddConfigPath("/etc/ntopng-exporter/")
+	v.AddConfigPath("./config")
+	return parseConfig(v)
+}
 
-	err := viper.ReadInConfig()
+func parseConfig(v *viper.Viper) (Config, error) {
+	var config Config
+	err := v.ReadInConfig()
 	if err != nil {
 		return config, err
 	}
 
 	// Set default values
-	viper.SetDefault("metric.excludeDNSMetrics", false)
-	viper.SetDefault("ntopng.scrapeInterval", "1m")
+	v.SetDefault("metric.excludeDNSMetrics", false)
+	v.SetDefault("ntopng.scrapeInterval", "1m")
 	// We have to register the scrapeInterval default before GetDuration so that it can fall back to it, an
 	// unparsable user value comes back as 0 here and gets rejected properly by validate() later on
-	viper.SetDefault("ntopng.requestTimeout", defaultRequestTimeout(viper.GetDuration("ntopng.scrapeInterval")).String())
-	viper.SetDefault("ntopng.metric.serve.ip", "0.0.0.0")
-	viper.SetDefault("ntopng.metric.serve.port", DefaultMetricServePort)
-	viper.SetDefault("ntopng.scrapeTargets", "all")
-	viper.SetDefault("ntopng.allowUnsafeTLS", false)
-	viper.SetDefault("ntopng.parallelWorkers", DefaultParallelWorkers)
+	v.SetDefault("ntopng.requestTimeout", defaultRequestTimeout(v.GetDuration("ntopng.scrapeInterval")).String())
+	v.SetDefault("metric.serve.ip", "0.0.0.0")
+	v.SetDefault("metric.serve.port", DefaultMetricServePort)
+	v.SetDefault("ntopng.scrapeTargets", "all")
+	v.SetDefault("ntopng.allowUnsafeTLS", false)
+	v.SetDefault("ntopng.parallelWorkers", DefaultParallelWorkers)
 
 	// Unmarshal config into struct
-	err = viper.Unmarshal(&config)
+	err = v.Unmarshal(&config)
 	if err != nil {
 		return config, err
 	}
@@ -163,20 +171,11 @@ func (c *Config) validate() error {
 	if c.Ntopng.ParallelWorkers < 1 {
 		return fmt.Errorf("ntopng parallelWorkers must be at least 1, got: %d", c.Ntopng.ParallelWorkers)
 	}
-	if c.Metric.Serve.IP != "0.0.0.0" {
-		addrs, err := net.InterfaceAddrs()
-		if err != nil {
-			return fmt.Errorf("was not able to get list of interface addresses: %v", err)
-		}
-		foundIP := false
-		for _, addr := range addrs {
-			if strings.Contains(addr.String(), c.Metric.Serve.IP) {
-				foundIP = true
-			}
-		}
-		if !foundIP {
-			return fmt.Errorf("it looks like address isn't present on the host to bind to: %s", c.Metric.Serve.IP)
-		}
+	if net.ParseIP(c.Metric.Serve.IP) == nil {
+		return fmt.Errorf("metric.serve.ip must be a valid IP address, got %q", c.Metric.Serve.IP)
+	}
+	if c.Metric.Serve.Port < 1 || c.Metric.Serve.Port > 65535 {
+		return fmt.Errorf("metric.serve.port must be between 1 and 65535, got %d", c.Metric.Serve.Port)
 	}
 	if len(c.Ntopng.ScrapeTargets) < 1 {
 		return fmt.Errorf("you must specify at least one scrape target in the config")
