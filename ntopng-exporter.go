@@ -2,19 +2,23 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/aauren/ntopng-exporter/internal"
 	"github.com/aauren/ntopng-exporter/internal/config"
 	ntopPrometheus "github.com/aauren/ntopng-exporter/internal/metrics/prometheus"
 	"github.com/aauren/ntopng-exporter/internal/ntopng"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 func main() {
@@ -27,71 +31,93 @@ func main() {
 	fmt.Printf("Config: %s\n\n", myConfig)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-
-	// ParseConfig has already validated this, so a failure here means a programming error on our side
-	requestTimeout, err := time.ParseDuration(myConfig.Ntopng.RequestTimeout)
+	err = run(ctx, &myConfig)
+	stop()
 	if err != nil {
-		fmt.Printf("failed to parse request timeout '%s': %v\n", myConfig.Ntopng.RequestTimeout, err)
-		os.Exit(3)
-	}
-
-	// Setup ntopng scrape controller and prime cache, then start it running asynchronously
-	ntopControl := ntopng.CreateController(ctx, &myConfig, requestTimeout)
-	err = ntopControl.CacheInterfaceIds()
-	if err != nil {
-		fmt.Printf("failed to cache interface ids: %v\n", err)
+		fmt.Fprintf(os.Stderr, "exporter failed: %v\n", err)
 		os.Exit(2)
 	}
-	ntopControl.ScrapeAllConfiguredTargets()
-	go ntopControl.RunController()
-
-	// Setup goroutine for serving traffic
-	srv := serveMetrics(&ntopControl, &myConfig)
-	<-ctx.Done()
-	stop()
-
-	fmt.Printf("\n\nDetected shutdown - Cleaning Up Now\n\n")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer func() {
-		cancel()
-	}()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		fmt.Printf("Was unable to gracefully shutdown prometheus http server: %v\n", err)
-	}
-	fmt.Printf("\nGoodbye")
 }
 
-func serveMetrics(ntopController *ntopng.Controller, myConfig *config.Config) *http.Server {
+func run(ctx context.Context, myConfig *config.Config) error {
+	requestTimeout, err := time.ParseDuration(myConfig.Ntopng.RequestTimeout)
+	if err != nil {
+		return fmt.Errorf("parsing request timeout: %w", err)
+	}
+	addr := myConfig.Metric.Serve.Address()
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listening for metrics on %s: %w", addr, err)
+	}
+	return serveMetrics(ctx, listener, myConfig, requestTimeout)
+}
+
+func serveMetrics(ctx context.Context, listener net.Listener, cfg *config.Config, requestTimeout time.Duration) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+	controller := ntopng.CreateController(ctx, cfg, requestTimeout)
+	if err := controller.CacheInterfaceIds(); err != nil {
+		// Serve takes ownership of the listener once we've primed the cache
+		_ = listener.Close()
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("caching interface IDs: %w", err)
+	}
+	controller.ScrapeAllConfiguredTargets()
+	srv := metricsServer(&controller, cfg)
+	workers.Go(controller.RunController)
+
+	served := make(chan error, 1)
+	go func() {
+		served <- srv.Serve(listener)
+	}()
+	select {
+	case err := <-served:
+		return fmt.Errorf("serving metrics: %w", err)
+	case <-ctx.Done():
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutting down metrics server: %w", err)
+		}
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serving metrics: %w", err)
+		}
+		return nil
+	}
+}
+
+func metricsServer(ntopController *ntopng.Controller, myConfig *config.Config) *http.Server {
+	reg := prometheus.NewRegistry()
 	// Request timing and error counts aren't tied to any one scrape target, so they're always on
-	prometheus.MustRegister(ntopController.Collectors()...)
+	reg.MustRegister(ntopController.Collectors()...)
 	if internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.HostScrape) ||
 		internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.AllScrape) {
 		ntopCollector := ntopPrometheus.NewNtopNGHostCollector(ntopController, myConfig)
-		prometheus.MustRegister(ntopCollector)
+		reg.MustRegister(ntopCollector)
 	}
 	if internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.InterfaceScrape) ||
 		internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.AllScrape) {
 		ntopCollector := ntopPrometheus.NewNtopNGInterfaceCollector(ntopController, myConfig)
-		prometheus.MustRegister(ntopCollector)
+		reg.MustRegister(ntopCollector)
 	}
 	if internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.L7Protocols) ||
 		internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.AllScrape) {
 		ntopCollector := ntopPrometheus.NewNtopNGL7Collector(ntopController, myConfig)
-		prometheus.MustRegister(ntopCollector)
+		reg.MustRegister(ntopCollector)
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.Handler())
+	gatherers := prometheus.Gatherers{prometheus.DefaultGatherer, reg}
+	mux.Handle("/metrics", promhttp.InstrumentMetricHandler(reg, promhttp.HandlerFor(gatherers, promhttp.HandlerOpts{})))
 
-	srv := &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", myConfig.Metric.Serve.IP, myConfig.Metric.Serve.Port),
+	return &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go func(srv *http.Server) {
-		if msg := srv.ListenAndServe(); msg != nil {
-			fmt.Printf("Output from HTTP Server: %v", msg)
-		}
-	}(srv)
-	return srv
 }
