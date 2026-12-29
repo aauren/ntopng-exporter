@@ -173,6 +173,31 @@ Alongside the network metrics, ntopng-exporter emits `ntopng_request_duration_se
 per request type, so if one interface's host scrape is what's dragging your scrape cycle out, or if requests are
 quietly timing out, you'll be able to see exactly which ones.
 
+### When a Scrape Fails
+
+If ntopng doesn't give us a usable answer for one interface and scrape target, ntopng-exporter keeps publishing the last
+good values for it, and everything else carries on as normal. A response that we can only partially decode counts as a
+failure too, because publishing it would mean making up counter values. Retained values are dropped once their last
+success is `ntopng.staleAfter` old (three times `scrapeInterval` by default), no matter how many scrapes have failed
+since. Set it to `0s` if you'd rather drop data on the first failure. An empty host list from ntopng isn't a failure, it
+just clears out the previous hosts.
+
+You can keep track of this with the following gauges, which are labeled by `ifname` and `target`:
+
+- `ntopng_scrape_success` - `1` if the last completed scrape worked, `0` if it didn't.
+- `ntopng_scrape_last_success_timestamp_seconds` - When the last successful scrape finished, `0` if there hasn't been one.
+- `ntopng_scrape_stale` - `1` only while we're serving retained data after a failure.
+
+**Note:** Retained counters don't move, so an outage can look exactly like an interface or host that went quiet. Before
+you read anything into a zero rate, be sure to check that the scrapes behind it worked for the entire window, with
+something like the following:
+
+```promql
+rate(ntopng_host_bytes_sent[5m]) == 0
+  and on (instance, ifname)
+min_over_time(ntopng_scrape_success{target="hosts"}[5m]) == 1
+```
+
 ## Grafana Dashboard
 
 There is an example Grafana dashboard that user's can use contained within this repository at [grafana-dashboard.json](/resources/grafana-dashboard.json)
@@ -191,9 +216,9 @@ dashboard.
 
 There is also a set of example Prometheus alerting rules at [prometheus-alerts.yaml](/resources/prometheus-alerts.yaml)
 that cover the exporter being down, ntopng being unreachable, requests timing out, scrape cycles overrunning
-`scrapeInterval`, and ntopng handing back bad responses. The thresholds are tuned for a small setup, so you'll want to
-adjust them to match your own `scrapeInterval` and `requestTimeout` before relying on them. Load them with something
-like the following in your `prometheus.yml`:
+`scrapeInterval`, ntopng handing back bad responses, and scrapes that keep failing for an interface. The thresholds are
+tuned for a small setup, so you'll want to adjust them to match your own `scrapeInterval`, `requestTimeout`, and
+`staleAfter` before relying on them. Load them with something like the following in your `prometheus.yml`:
 
 ```yaml
 rule_files:

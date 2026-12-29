@@ -10,9 +10,13 @@ All metrics having to do with ntopng are prefixed with `ntopng_`. These are the 
 	protocol breed. They indicate traffic statistics for each application protocol on an interface.
 - `ntopng_request_` metrics - These metrics describe how ntopng-exporter's own requests to ntopng are going, rather than the network that ntopng is watching. They're labeled with the interface (`ifname`) and the kind of request (`target`), where the target values are the same ones you'd put under `scrapeTargets` in your config, plus `interfacelist` for the interface lookup that happens at startup and isn't tied to any one interface.
 	- `ntopng_request_duration_seconds` is a histogram of how long ntopng took to answer, timed from the moment we send the request to the moment we finish reading the response body. Failed requests are timed too, which means the `_count` is an honest count of every request we actually sent, and a timeout shows up as an observation at roughly your configured `requestTimeout`. The one thing that doesn't get timed is a request we abandoned before sending it, because the scrape cycle ran out of time while it was still queued behind another interface. That has no latency to report and counting it as zero would drag the numbers down exactly when things are going worst.
-	- `ntopng_request_errors_total` counts requests that didn't work out, broken down further by a `reason` label: `timeout` for a single request that ran past `requestTimeout`, `deadline` for a request cut short (or never sent at all) because the whole scrape cycle ran past `scrapeInterval`, `canceled` for a request cut short by shutdown, `http_status` for a non-200 from ntopng, `parse` for a response we couldn't make sense of, `empty` for a well formed response that came back with nothing in it, and `request` for everything else (connection refused, DNS failures, TLS problems and the like).
+	- `ntopng_request_errors_total` counts requests that didn't work out, broken down further by a `reason` label: `timeout` for a single request that ran past `requestTimeout`, `deadline` for a request cut short (or never sent at all) because the whole scrape cycle ran past `scrapeInterval`, `canceled` for a request cut short by shutdown, `http_status` for a non-200 from ntopng, `parse` for a response we couldn't make sense of, `empty` for a well formed response with a missing or `null` payload (a valid empty list isn't an error, except for `interfacelist`), and `request` for everything else (connection refused, DNS failures, TLS problems and the like).
 
 	The split between `timeout` and `deadline` is worth paying attention to, because they point at different fixes. A `timeout` says one request to ntopng is slower than `requestTimeout` allows. A `deadline` says the cycle as a whole can't get through every interface and target within `scrapeInterval`, which you'd address by raising `scrapeInterval`, raising `parallelWorkers`, or scraping fewer targets.
+- `ntopng_scrape_` metrics - These gauges describe how healthy the data that we're currently serving is, labeled with the same `ifname` and `target` values as above.
+	- `ntopng_scrape_success` is `1` if the last completed scrape worked and `0` if it didn't.
+	- `ntopng_scrape_last_success_timestamp_seconds` is when the last successful scrape finished, or `0` if there hasn't been one yet.
+	- `ntopng_scrape_stale` is `1` only while we're serving data retained from before a failure, which goes on until that data is `staleAfter` old. Counters look flat while this is happening.
 
 ```
 # HELP go_gc_duration_seconds A summary of the pause duration of garbage collection cycles.
@@ -213,6 +217,15 @@ All metrics having to do with ntopng are prefixed with `ntopng_`. These are the 
 # HELP ntopng_request_errors_total requests to ntopng that timed out or otherwise failed, by interface, request type, and reason
 # TYPE ntopng_request_errors_total counter
 
+# HELP ntopng_scrape_last_success_timestamp_seconds unix time of the last successful scrape of ntopng, 0 if there hasn't been one, by interface and scrape target
+# TYPE ntopng_scrape_last_success_timestamp_seconds gauge
+ntopng_scrape_last_success_timestamp_seconds{ifname="eth1",target="hosts"} 1.7984592e+09
+# HELP ntopng_scrape_stale whether we're serving data retained from before a failed scrape, by interface and scrape target
+# TYPE ntopng_scrape_stale gauge
+ntopng_scrape_stale{ifname="eth1",target="hosts"} 1
+# HELP ntopng_scrape_success whether the last completed scrape of ntopng succeeded, by interface and scrape target
+# TYPE ntopng_scrape_success gauge
+ntopng_scrape_success{ifname="eth1",target="hosts"} 0
 # HELP process_cpu_seconds_total Total user and system CPU time spent in seconds.
 # TYPE process_cpu_seconds_total counter
 

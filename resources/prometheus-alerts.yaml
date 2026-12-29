@@ -13,6 +13,14 @@
 # Every alert carries an `instance` label so that they work when you scrape
 # more than one ntopng-exporter. Rules that break down by interface also carry
 # `ifname` and `target`.
+#
+# Note: When a scrape fails, ntopng-exporter keeps serving the last good values
+# until they're staleAfter old. Counters look flat during that time, so if you
+# write your own alerts on a zero rate, be sure to check scrape health as well:
+#
+#   rate(ntopng_interface_bytes_rcvd[5m]) == 0
+#     and on (instance, ifname)
+#   min_over_time(ntopng_scrape_success{target="interfaces"}[5m]) == 1
 groups:
   - name: ntopng-exporter.health
     rules:
@@ -51,6 +59,23 @@ groups:
             failed for the last 5 minutes. Check that ntopng is running, that
             the endpoint in the exporter config is right, and that the
             credentials or token are still valid.
+
+      # One interface and target keeps failing, even if everything else is
+      # fine. Its metrics are either flat because we're serving retained data,
+      # or gone because that data got older than staleAfter.
+      - alert: NtopngScrapeFailing
+        expr: max_over_time(ntopng_scrape_success[5m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ntopng {{ $labels.target }} scrapes for {{ $labels.ifname }} are failing"
+          description: >-
+            {{ $labels.instance }} hasn't had a successful {{ $labels.target }}
+            scrape for interface {{ $labels.ifname }} in at least 5 minutes.
+            Don't trust flat or missing metrics for it until this clears. Break
+            down ntopng_request_errors_total by reason to see what's going
+            wrong.
 
   - name: ntopng-exporter.requests
     rules:
@@ -136,7 +161,8 @@ groups:
             and ntopng version are still what the exporter expects.
 
       # Responses came back but the exporter couldn't make sense of them, or
-      # they were empty. A parse failure after an ntopng upgrade almost always
+      # they had no payload at all (a valid empty list is fine and doesn't land
+      # here). A parse failure after an ntopng upgrade almost always
       # means the API response shape changed.
       - alert: NtopngBadResponses
         expr: |

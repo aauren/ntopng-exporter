@@ -51,6 +51,36 @@ func TestMetricServe(t *testing.T) {
 	}
 }
 
+func TestStaleAfter(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, yaml, want, wantErr string
+	}{
+		{"default interval", "", "3m0s", ""},
+		{"follows scrape interval", "scrapeInterval: 15s", "45s", ""},
+		{"explicit value", "scrapeInterval: 15s, staleAfter: 10m", "10m", ""},
+		{"zero disables retention", "staleAfter: 0s", "0s", ""},
+		{"negative", "staleAfter: -1s", "", "ntopng staleAfter must not be negative"},
+		{"invalid", "staleAfter: later", "", "was not able to parse configured staleAfter: later"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "ntopng-exporter.yaml")
+			data := "host: {interfacesToMonitor: [eth0]}\nntopng: {authMethod: none, " + tt.yaml + "}\n"
+			require.NoError(t, os.WriteFile(file, []byte(data), 0600))
+			v := viper.New()
+			v.SetConfigFile(file)
+			cfg, err := parseConfig(v)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Ntopng.StaleAfter)
+		})
+	}
+}
+
 func TestValidateRequestTimeout(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -96,6 +126,7 @@ func TestValidateRequestTimeout(t *testing.T) {
 					AuthMethod:      "none",
 					ScrapeInterval:  tt.scrapeInterval,
 					RequestTimeout:  tt.requestTimeout,
+					StaleAfter:      "3m",
 					ScrapeTargets:   []string{AllScrape},
 					ParallelWorkers: DefaultParallelWorkers,
 				},

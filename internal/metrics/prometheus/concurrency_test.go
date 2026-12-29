@@ -18,13 +18,17 @@ import (
 )
 
 // generationFixture serves the current generation as the packet counters for every target, so that a gather
-// tells us which snapshot it came from.
+// tells us which snapshot it came from. A generation of 0 fails every request.
 func generationFixture(t *testing.T, cfg *config.Config) (*ntopng.Controller, *atomic.Int64) {
 	t.Helper()
 	var generation atomic.Int64
 	generation.Store(1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gen := generation.Load()
+		if gen == 0 {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
 		var body string
 		switch r.URL.Path {
 		case "/lua/rest/v2/get/ntopng/interfaces.lua":
@@ -44,6 +48,7 @@ func generationFixture(t *testing.T, cfg *config.Config) (*ntopng.Controller, *a
 	cfg.Ntopng.AuthMethod = "none"
 	cfg.Ntopng.ParallelWorkers = 3
 	cfg.Ntopng.ScrapeInterval = "1m"
+	cfg.Ntopng.StaleAfter = "3m"
 	cfg.Ntopng.ScrapeTargets = []string{config.AllScrape}
 	cfg.Host.InterfacesToMonitor = []string{testIfName}
 	controller := ntopng.CreateController(t.Context(), cfg, 5*time.Second)
@@ -169,7 +174,8 @@ func TestConcurrentGathersAndUpdates(t *testing.T) {
 		})
 	}
 	for i := range int64(50) {
-		generation.Store(i + 1)
+		// Every fifth cycle fails, so we cover retained data as well
+		generation.Store(i % 5)
 		controller.ScrapeAllConfiguredTargets()
 	}
 	close(done)

@@ -145,7 +145,7 @@ func TestRequestMetricsRecordOutcomes(t *testing.T) {
 			c.config.Ntopng.AuthMethod = testAuthMethod
 			c.ifList = map[string]int{testIfName: 1}
 
-			err := c.scrapeL7ProtocolEndpoint(context.Background(), 1, make(map[string]ntopL7Protocol))
+			_, err := c.scrapeL7ProtocolEndpoint(context.Background(), 1)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -208,18 +208,19 @@ func TestRequestMetricsCountHostResponseErrors(t *testing.T) {
 		name       string
 		payload    string
 		wantReason string
-		wantErr    bool
-		wantHosts  int
 	}{
-		{"empty list", `[]`, reasonEmpty, true, 0},
-		{"wrong payload type", `{}`, reasonParse, true, 0},
-		{"partially decoded host", `[{"ip":"192.0.2.1","ifid":1,"bytes.sent":"invalid"}]`, reasonParse, false, 1},
+		{"valid empty list", `,"rsp":[]`, ""},
+		{"null payload", `,"rsp":null`, reasonEmpty},
+		{"missing payload", ``, reasonEmpty},
+		{"wrong payload type", `,"rsp":{}`, reasonParse},
+		{"partially decoded host", `,"rsp":[{"ip":"192.0.2.1","ifid":1},{"ip":"192.0.2.2","ifid":1,"bytes.sent":"invalid"}]`, reasonParse},
+		{"null host", `,"rsp":[{"ip":"192.0.2.1","ifid":1},null]`, reasonParse},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"rc_str":"OK","rsp":%s}`, tt.payload)
+				_, _ = fmt.Fprintf(w, `{"rc_str":"OK"%s}`, tt.payload)
 			}))
 			defer server.Close()
 
@@ -228,15 +229,15 @@ func TestRequestMetricsCountHostResponseErrors(t *testing.T) {
 			c.config.Ntopng.AuthMethod = testAuthMethod
 			c.ifList = map[string]int{testIfName: 1}
 
-			hosts := make(map[hostKey]ntopHost)
-			err := c.scrapeHostEndpoint(context.Background(), 1, hosts)
-			if tt.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
-			assert.Len(t, hosts, tt.wantHosts)
+			hosts, err := c.scrapeHostEndpoint(context.Background(), 1)
+			assert.Empty(t, hosts)
 			assert.Equal(t, uint64(1), histogramCount(t, c.requestMetrics, testIfName, config.HostScrape))
+			if tt.wantReason == "" {
+				require.NoError(t, err)
+				assert.Zero(t, testutil.CollectAndCount(c.requestMetrics.errors))
+				return
+			}
+			require.Error(t, err)
 			assert.Equal(t, 1, testutil.CollectAndCount(c.requestMetrics.errors))
 			assert.Equal(t, 1.0, testutil.ToFloat64(
 				c.requestMetrics.errors.WithLabelValues(testIfName, config.HostScrape, tt.wantReason)))

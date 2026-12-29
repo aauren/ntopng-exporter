@@ -403,6 +403,6 @@ development guide.
 - The exporter runs continuously, scraping at configured intervals
 - Graceful shutdown is handled via signal catching (SIGTERM, SIGINT)
 - Interface IDs are cached on startup to avoid repeated lookups
-- Host and interface lists are replaced entirely on each scrape
+- Each interface and target has its own snapshot, a failed scrape keeps the old one until it's `staleAfter` old
 - Published snapshots are immutable, collectors read them through `Hosts()`, `Interfaces()`, and `L7Protocols()`
 - Locks only cover swapping or grabbing the snapshots, never hold one while sending metrics

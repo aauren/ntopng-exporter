@@ -72,7 +72,7 @@ func TestServeMetrics(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, err := io.WriteString(w, `{"rc_str":"OK","rsp":[{"ifname":"eth0","ifid":1}]}`)
+				_, err := io.WriteString(w, `{"rc_str":"OK","rsp":[{"ifname":"eth0","ifid":1,"ip":"192.0.2.1"}]}`)
 				assert.NoError(t, err)
 			}))
 			defer upstream.Close()
@@ -98,6 +98,7 @@ func TestServeMetrics(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Contains(t, string(body), "ntopng_request_duration_seconds_count")
+			assert.Contains(t, string(body), `ntopng_scrape_success{ifname="eth0",target="hosts"} 1`)
 
 			if tt.closeListener {
 				require.NoError(t, listener.Close())

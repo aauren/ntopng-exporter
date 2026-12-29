@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/aauren/ntopng-exporter/internal/config"
 )
 
 // interfaceListTarget labels the one request we make that isn't tied to an interface. Every other
@@ -29,6 +31,9 @@ const (
 // errUnexpectedStatus lets us tell a non-200 from ntopng apart from a transport failure without
 // having to sniff error strings
 var errUnexpectedStatus = errors.New("ntopng returned an unexpected status")
+
+// errNoPayload marks an OK response with a missing or null rsp, which we count as empty rather than parse
+var errNoPayload = errors.New("ntopng returned no payload")
 
 var (
 	requestLabels      = []string{"ifname", "target"}
@@ -95,5 +100,63 @@ func classifyError(err, reqCtxErr error) string {
 // Collectors exposes the request instrumentation so that main can register it alongside the other
 // collectors, which keeps all of the registry wiring in one place
 func (c *Controller) Collectors() []prometheus.Collector {
-	return []prometheus.Collector{c.requestMetrics.duration, c.requestMetrics.errors}
+	return []prometheus.Collector{c.requestMetrics.duration, c.requestMetrics.errors, newScrapeHealthCollector(c)}
+}
+
+// scrapeHealthCollector works out health at gather time so that it lines up with what the other collectors
+// emit, even when data expires in between scrape cycles
+type scrapeHealthCollector struct {
+	controller  *Controller
+	success     *prometheus.Desc
+	lastSuccess *prometheus.Desc
+	stale       *prometheus.Desc
+}
+
+func newScrapeHealthCollector(c *Controller) *scrapeHealthCollector {
+	return &scrapeHealthCollector{
+		controller: c,
+		success: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "scrape", "success"),
+			"whether the last completed scrape of ntopng succeeded, by interface and scrape target", requestLabels, nil),
+		lastSuccess: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "scrape", "last_success_timestamp_seconds"),
+			"unix time of the last successful scrape of ntopng, 0 if there hasn't been one, by interface and scrape target",
+			requestLabels, nil),
+		stale: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "scrape", "stale"),
+			"whether we're serving data retained from before a failed scrape, by interface and scrape target",
+			requestLabels, nil),
+	}
+}
+
+func (h *scrapeHealthCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- h.success
+	ch <- h.lastSuccess
+	ch <- h.stale
+}
+
+func (h *scrapeHealthCollector) Collect(ch chan<- prometheus.Metric) {
+	current := h.controller.currentSnapshots()
+	now := h.controller.now()
+	collectHealth(ch, h, config.HostScrape, current.hosts, now)
+	collectHealth(ch, h, config.InterfaceScrape, current.interfaces, now)
+	collectHealth(ch, h, config.L7Protocols, current.l7Protocols, now)
+}
+
+func collectHealth[K comparable, V any](ch chan<- prometheus.Metric, h *scrapeHealthCollector, target string,
+	published targetSnapshots[K, V], now time.Time) {
+	for ifName, current := range published {
+		var lastSuccess float64
+		if !current.lastSuccess.IsZero() {
+			lastSuccess = float64(current.lastSuccess.UnixNano()) / float64(time.Second)
+		}
+		ch <- prometheus.MustNewConstMetric(h.success, prometheus.GaugeValue, boolToFloat(current.succeeded), ifName, target)
+		ch <- prometheus.MustNewConstMetric(h.lastSuccess, prometheus.GaugeValue, lastSuccess, ifName, target)
+		ch <- prometheus.MustNewConstMetric(h.stale, prometheus.GaugeValue,
+			boolToFloat(current.stale(now, h.controller.staleAfter)), ifName, target)
+	}
+}
+
+func boolToFloat(value bool) float64 {
+	if value {
+		return 1
+	}
+	return 0
 }

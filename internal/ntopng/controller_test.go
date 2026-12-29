@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -117,11 +118,14 @@ func TestScrapeHostEndpointKeepsHostPerInterfaceAndVLAN(t *testing.T) {
 	c.config.Ntopng.AuthMethod = testAuthMethod
 	c.ifList = map[string]int{localIfName: localIfID, vlanIfName: vlanIfID}
 
-	hosts := make(map[hostKey]ntopHost)
-	require.NoError(t, c.scrapeHostEndpoint(context.Background(), localIfID, hosts))
-	require.NoError(t, c.scrapeHostEndpoint(context.Background(), vlanIfID, hosts))
-
-	require.Len(t, hosts, 3, "every (ip, ifid, vlan) combination should be retained")
+	hosts, err := c.scrapeHostEndpoint(context.Background(), localIfID)
+	require.NoError(t, err)
+	vlanHosts, err := c.scrapeHostEndpoint(context.Background(), vlanIfID)
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	require.Len(t, vlanHosts, 2, "every (ip, ifid, vlan) combination should be retained")
+	maps.Copy(hosts, vlanHosts)
+	require.Len(t, hosts, 3, "keys should stay distinct across interfaces")
 
 	checks := []struct {
 		name      string
@@ -157,9 +161,9 @@ func TestScrapeL7ProtocolEndpoint(t *testing.T) {
 	c.config.Ntopng.EndPoint = server.URL
 	c.config.Ntopng.AuthMethod = testAuthMethod
 	c.ifList = map[string]int{testIfName: 1}
-	protocols := make(map[string]ntopL7Protocol)
 
-	require.NoError(t, c.scrapeL7ProtocolEndpoint(context.Background(), 1, protocols))
+	protocols, err := c.scrapeL7ProtocolEndpoint(context.Background(), 1)
+	require.NoError(t, err)
 	protocol, ok := protocols["1:HTTP"]
 	require.True(t, ok)
 	assert.Equal(t, testIfName, protocol.IfName)
@@ -185,7 +189,8 @@ func TestScrapeL7ProtocolEndpointHonorsControllerContext(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- c.scrapeL7ProtocolEndpoint(ctx, 1, make(map[string]ntopL7Protocol))
+		_, err := c.scrapeL7ProtocolEndpoint(ctx, 1)
+		errCh <- err
 	}()
 
 	select {
@@ -203,7 +208,7 @@ func TestScrapeL7ProtocolEndpointHonorsControllerContext(t *testing.T) {
 	}
 }
 
-// TestQueueScrapesParallelWorkers checks that results merge per target, concurrency never exceeds
+// TestQueueScrapesParallelWorkers checks that every interface gets its own result, concurrency never exceeds
 // the configured worker count even across shared targets, and a failing interface doesn't take the others down.
 func TestQueueScrapesParallelWorkers(t *testing.T) {
 	t.Parallel()
@@ -231,7 +236,7 @@ func TestQueueScrapesParallelWorkers(t *testing.T) {
 			}
 
 			var inFlight, maxInFlight atomic.Int64
-			scrape := func(_ context.Context, interfaceId int, results map[int]string) error {
+			scrape := func(_ context.Context, interfaceId int) (map[int]string, error) {
 				current := inFlight.Add(1)
 				defer inFlight.Add(-1)
 				for {
@@ -243,23 +248,28 @@ func TestQueueScrapesParallelWorkers(t *testing.T) {
 				// We sleep briefly so that workers overlap when the limit allows them to
 				time.Sleep(10 * time.Millisecond)
 				if interfaceId == 0 {
-					return fmt.Errorf("simulated scrape failure")
+					return nil, fmt.Errorf("simulated scrape failure")
 				}
-				results[interfaceId] = interfaces[interfaceId]
-				return nil
+				return map[int]string{interfaceId: interfaces[interfaceId]}, nil
 			}
 
 			// Two targets share one group, the way ScrapeAllConfiguredTargets queues them, so the
 			// worker cap must hold across both rather than per target
 			group := c.newScrapeGroup()
-			mergedFirst := queueScrapes(context.Background(), &c, group, "first target", scrape)
-			mergedSecond := queueScrapes(context.Background(), &c, group, "second target", scrape)
+			first := queueScrapes(context.Background(), &c, group, "first target", scrape)
+			second := queueScrapes(context.Background(), &c, group, "second target", scrape)
 			require.NoError(t, group.Wait())
 
-			for _, merged := range []map[int]string{mergedFirst, mergedSecond} {
-				require.Len(t, merged, len(interfaces)-1, "all interfaces except the failing one should be merged")
-				for i := 1; i < len(interfaces); i++ {
-					assert.Equal(t, interfaces[i], merged[i])
+			for _, results := range [][]scrapeResult[int, string]{first, second} {
+				require.Len(t, results, len(interfaces))
+				for i, result := range results {
+					assert.Equal(t, interfaces[i], result.ifName)
+					if i == 0 {
+						require.Error(t, result.err)
+						continue
+					}
+					require.NoError(t, result.err, "one bad interface shouldn't fail the others")
+					assert.Equal(t, map[int]string{i: interfaces[i]}, result.values)
 				}
 			}
 			assert.LessOrEqual(t, maxInFlight.Load(), int64(tt.workers),
