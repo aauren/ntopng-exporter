@@ -13,7 +13,6 @@ const maxLoggedResponse = 512
 
 // We keep v1's rules because v2's defaults match names by exact case, which would silently leave `ip` empty.
 // Legacy error reporting is the one exception, because it validates the whole input in a separate pass first.
-// Only the envelope and the host list use these, because we'd just save microseconds on the other, small payloads.
 var jsonOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
 
 func getHttpResponseBody(client *http.Client, req *http.Request) (*[]byte, int, error) {

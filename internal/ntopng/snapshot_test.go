@@ -54,9 +54,9 @@ func newSnapshotFixture(t *testing.T, staleAfter time.Duration) *snapshotFixture
 			}
 			_, _ = w.Write([]byte(hostBody(payload.IfID, 1)))
 		case luaRestV2Get + interfaceDataPath:
-			_, _ = fmt.Fprintf(w, `{"rc_str":"OK","rsp":{"ifname":"if%d","ifid":"%d"}}`, id, id)
+			_, _ = fmt.Fprintf(w, `{"rc_str":"OK","rsp":{"ifname":"if%d","ifid":"%d",`+interfaceCounters+`}}`, id, id)
 		case luaRestV2Get + l7DataPath:
-			_, _ = w.Write([]byte(`{"rc_str":"OK","rsp":[{"application":{"name":"HTTP","id":7}}]}`))
+			_, _ = w.Write([]byte(`{"rc_str":"OK","rsp":[{"application":{"name":"HTTP","id":7},` + l7Counters + `}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -78,8 +78,17 @@ func newSnapshotFixture(t *testing.T, staleAfter time.Duration) *snapshotFixture
 	return fixture
 }
 
+const (
+	otherHostCounters = `"bytes.rcvd":0,"packets.rcvd":0,"packets.sent":0,"total_alerts":0,` +
+		`"total_flows.as_client":0,"total_flows.as_server":0`
+	interfaceCounters = `"bytes_download":0,"bytes_upload":0,"packets_download":0,"packets_upload":0,` +
+		`"drops":0,"tcpPacketStats":{"lost":0,"out_of_order":0,"retransmissions":0}`
+	l7Counters = `"bytes":{"rcvd":0,"sent":0,"total":0},"packets":{"rcvd":0,"sent":0,"total":0}`
+)
+
 func hostBody(ifID int, bytesSent float64) string {
-	return fmt.Sprintf(`{"rc_str":"OK","rsp":[{"ip":%q,"ifid":%d,"bytes.sent":%g}]}`, testHostIP, ifID, bytesSent)
+	return fmt.Sprintf(`{"rc_str":"OK","rsp":[{"ip":%q,"ifid":%d,"bytes.sent":%g,`+otherHostCounters+`}]}`,
+		testHostIP, ifID, bytesSent)
 }
 
 func respond(body string) http.HandlerFunc {
@@ -193,6 +202,35 @@ func TestSnapshotPinsExpiry(t *testing.T) {
 	assert.Len(t, slices.Collect(f.Snapshot().Hosts()), 1)
 }
 
+func TestIncompleteCountersRetainData(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ target, payload string }{
+		{config.InterfaceScrape, `{"ifname":"if1",` + strings.Replace(interfaceCounters, `"drops":0,`, "", 1) + `}`},
+		{config.InterfaceScrape, `{"ifname":"if1",` + strings.Replace(interfaceCounters, `"lost":0`, `"lost":null`, 1) + `}`},
+		{config.L7Protocols, `[{"application":{"name":"HTTP"},` + strings.Replace(l7Counters, `"sent":0,`, "", 1) + `}]`},
+	} {
+		t.Run(tt.target+" "+tt.payload, func(t *testing.T) {
+			t.Parallel()
+			f := newSnapshotFixture(t, testStale)
+			f.config.Ntopng.ScrapeTargets = []string{tt.target}
+			f.ScrapeAllConfiguredTargets()
+			server := httptest.NewServer(respond(`{"rc_str":"OK","rsp":` + tt.payload + `}`))
+			defer server.Close()
+			f.config.Ntopng.EndPoint = server.URL
+			f.ScrapeAllConfiguredTargets()
+			s := f.Snapshot()
+			if tt.target == config.InterfaceScrape {
+				assert.Len(t, slices.Collect(s.Interfaces()), 2)
+				assert.True(t, s.interfaces[testIfName].stale(s.now, s.staleAfter))
+			} else {
+				assert.Len(t, slices.Collect(s.L7Protocols()), 2)
+				assert.True(t, s.l7Protocols[testIfName].stale(s.now, s.staleAfter))
+			}
+			assert.Equal(t, 1.0, testutil.ToFloat64(f.requestMetrics.errors.WithLabelValues(testIfName, tt.target, reasonParse)))
+		})
+	}
+}
+
 func TestZeroStaleAfterDropsOnFirstFailure(t *testing.T) {
 	t.Parallel()
 	f := newSnapshotFixture(t, 0)
@@ -232,6 +270,9 @@ func TestFailedScrapesRetainData(t *testing.T) {
 		{name: "missing payload", hosts: respond(`{"rc_str":"OK"}`)},
 		{name: "null payload", hosts: respond(`{"rc_str":"OK","rsp":null}`)},
 		{name: "wrong payload type", hosts: respond(`{"rc_str":"OK","rsp":{}}`)},
+		{name: "missing counter", hosts: respond(strings.Replace(hostBody(flakyIfID, 10), `"bytes.sent":10,`, "", 1))},
+		{name: "null counter", hosts: respond(strings.Replace(hostBody(flakyIfID, 10), `"packets.sent":0`, `"packets.sent":null`, 1))},
+		{name: "incomplete DNS", hosts: respond(strings.Replace(hostBody(flakyIfID, 10), `"ip"`, `"dns":{},"ip"`, 1))},
 		{name: "partially decoded hosts", hosts: respond(
 			`{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":2},{"ip":"192.0.2.2","ifid":2,"bytes.sent":"bad"}]}`)},
 	} {
@@ -261,8 +302,10 @@ func TestUnnamedPayloadsAreFailures(t *testing.T) {
 		target, payload string
 	}{
 		{config.InterfaceScrape, `{}`},
+		{config.InterfaceScrape, `{` + interfaceCounters + `}`},
 		{config.InterfaceScrape, `null`},
 		{config.L7Protocols, `[null]`},
+		{config.L7Protocols, `[{` + l7Counters + `}]`},
 		{config.L7Protocols, `null`},
 	} {
 		t.Run(tt.target+" "+tt.payload, func(t *testing.T) {

@@ -72,7 +72,9 @@ func TestServeMetrics(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, err := io.WriteString(w, `{"rc_str":"OK","rsp":[{"ifname":"eth0","ifid":1,"ip":"192.0.2.1"}]}`)
+				_, err := io.WriteString(w, `{"rc_str":"OK","rsp":[{"ifname":"eth0","ifid":1,"ip":"192.0.2.1",
+					"bytes.sent":0,"bytes.rcvd":0,"packets.sent":0,"packets.rcvd":0,"total_alerts":0,
+					"total_flows.as_client":0,"total_flows.as_server":0}]}`)
 				assert.NoError(t, err)
 			}))
 			defer upstream.Close()

@@ -32,7 +32,8 @@ func scrapeFixture(t *testing.T, cfg *config.Config) *ntopng.Controller {
 	t.Helper()
 	responses := map[string]string{
 		"/lua/rest/v2/get/ntopng/interfaces.lua": `[{"ifname":"eth0","ifid":7}]`,
-		"/lua/rest/v2/get/interface/data.lua": `{"ifname":"eth0","ifid":"7","throughput":{
+		"/lua/rest/v2/get/interface/data.lua": `{"ifname":"eth0","ifid":"7","bytes_download":0,"bytes_upload":0,
+			"packets_download":0,"packets_upload":0,"drops":0,"tcpPacketStats":{"lost":0,"out_of_order":0,"retransmissions":0},"throughput":{
 			"download":{"pps":11,"bps":1100},"upload":{"pps":23,"bps":2300}}}`,
 		"/lua/rest/v2/get/host/custom_data.lua": `[{"ip":"192.0.2.1","ifid":7,"vlan":42,
 			"mac":"02:00:00:00:00:01","name":"router","packets.rcvd":31,"packets.sent":47,

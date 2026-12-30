@@ -34,11 +34,14 @@ func generationFixture(t *testing.T, cfg *config.Config) (*ntopng.Controller, *a
 		case "/lua/rest/v2/get/ntopng/interfaces.lua":
 			body = `[{"ifname":"eth0","ifid":7}]`
 		case "/lua/rest/v2/get/interface/data.lua":
-			body = fmt.Sprintf(`{"ifname":"eth0","ifid":"7","packets_download":%d,"packets_upload":%d}`, gen, gen)
+			body = fmt.Sprintf(`{"ifname":"eth0","ifid":"7","packets_download":%d,"packets_upload":%d,
+				"bytes_download":0,"bytes_upload":0,"drops":0,"tcpPacketStats":{"lost":0,"out_of_order":0,"retransmissions":0}}`, gen, gen)
 		case "/lua/rest/v2/get/host/custom_data.lua":
-			body = fmt.Sprintf(`[{"ip":"192.0.2.1","ifid":7,"packets.rcvd":%d,"packets.sent":%d}]`, gen, gen)
+			body = fmt.Sprintf(`[{"ip":"192.0.2.1","ifid":7,"packets.rcvd":%d,"packets.sent":%d,
+				"bytes.sent":0,"bytes.rcvd":0,"total_alerts":0,"total_flows.as_client":0,"total_flows.as_server":0}]`, gen, gen)
 		case "/lua/rest/v2/get/interface/l7/data.lua":
-			body = fmt.Sprintf(`[{"application":{"name":"HTTP","id":7},"packets":{"rcvd":%d,"sent":%d}}]`, gen, gen)
+			body = fmt.Sprintf(`[{"application":{"name":"HTTP","id":7},"bytes":{"rcvd":0,"sent":0,"total":0},
+				"packets":{"rcvd":%d,"sent":%d,"total":%d}}]`, gen, gen, gen*2)
 		}
 		_, _ = fmt.Fprintf(w, `{"rc_str":"OK","rsp":%s}`, body)
 	}))

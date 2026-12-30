@@ -130,7 +130,7 @@ func (c *hostCollector) CollectSnapshot(ch chan<- prometheus.Metric, snapshot nt
 		ch <- prometheus.MustNewConstMetric(c.bytesSent, prometheus.CounterValue, host.BytesSent, hostLabelValues...)
 		ch <- prometheus.MustNewConstMetric(c.bytesRcvd, prometheus.CounterValue, host.BytesReceived,
 			hostLabelValues...)
-		if !c.config.Metric.ExcludeDNSMetrics {
+		if !c.config.Metric.ExcludeDNSMetrics && host.DNS != nil {
 			c.outputDNSMetric(ch, "received", &host.DNS.Received, hostLabelValues)
 			c.outputDNSMetric(ch, "sent", &host.DNS.Sent, hostLabelValues)
 		}
