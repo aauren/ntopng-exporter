@@ -200,7 +200,7 @@ func TestScrapeHostEndpointRequestedFields(t *testing.T) {
 // reject these responses or silently leave fields empty.
 func TestScrapeHostEndpointAcceptsLooseJSON(t *testing.T) {
 	t.Parallel()
-	const host = `{"ip":"192.168.1.10","ifid":1,"bytes.sent":5}`
+	const host = `{"ip":"192.168.1.10","ifid":1,"bytes.sent":5,` + otherHostCounters + `}`
 	tests := []struct {
 		name     string
 		body     string
@@ -209,10 +209,10 @@ func TestScrapeHostEndpointAcceptsLooseJSON(t *testing.T) {
 		{"code after the hosts", `{"rsp":[` + host + `],"rc_str":"OK"}`, ""},
 		{"trailing newline", `{"rc_str":"OK","rsp":[` + host + `]}` + "\n", ""},
 		{"envelope names in another case", `{"RC_STR":"OK","Rsp":[` + host + `]}`, ""},
-		{"host names in another case", `{"rc_str":"OK","rsp":[{"Ip":"192.168.1.10","IFID":1,"Bytes.Sent":5}]}`, ""},
+		{"host names in another case", `{"rc_str":"OK","rsp":[{"Ip":"192.168.1.10","IFID":1,"Bytes.Sent":5,` + otherHostCounters + `}]}`, ""},
 		{"repeated envelope keys", `{"rc_str":"NOT_GRANTED","rsp":[{"ip":"192.0.2.1"}],"rc_str":"OK","rsp":[` + host + `]}`, ""},
-		{"repeated host keys", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ip":"192.168.1.10","ifid":1,"bytes.sent":1,"bytes.sent":5}]}`, ""},
-		{"invalid UTF-8", `{"rc_str":"OK","rsp":[{"ip":"192.168.1.10","ifid":1,"bytes.sent":5,"name":"a` + "\xff" + `b"}]}`, "a\uFFFDb"},
+		{"repeated host keys", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","bytes.sent":1,` + host[1:] + `]}`, ""},
+		{"invalid UTF-8", `{"rc_str":"OK","rsp":[{"name":"a` + "\xff" + `b",` + host[1:] + `]}`, "a\uFFFDb"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

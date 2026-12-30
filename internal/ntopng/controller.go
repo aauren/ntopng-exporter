@@ -257,9 +257,9 @@ func (c *Controller) scrapeInterfaceEndpoint(ctx context.Context, interfaceId in
 		return nil, err
 	}
 	var ifFull ntopInterfaceFull
-	if err = json.Unmarshal(rawInterface, &ifFull); err != nil {
+	if err = jsonv2.Unmarshal(rawInterface, &ifFull, jsonOptions); err != nil {
 		c.requestMetrics.countError(config.InterfaceScrape, ifName, reasonParse)
-		return nil, fmt.Errorf("problem parsing ntop interface: %s - %v", ifName, err)
+		return nil, fmt.Errorf("problem parsing ntop interface: %s - %w", ifName, err)
 	}
 	if ifFull.IfName == "" {
 		c.requestMetrics.countError(config.InterfaceScrape, ifName, reasonParse)
@@ -282,9 +282,9 @@ func (c *Controller) scrapeL7ProtocolEndpoint(ctx context.Context, interfaceId i
 		return nil, err
 	}
 	var protocols []ntopL7Protocol
-	if err := json.Unmarshal(rawProtocols, &protocols); err != nil {
+	if err := jsonv2.Unmarshal(rawProtocols, &protocols, jsonOptions); err != nil {
 		c.requestMetrics.countError(config.L7Protocols, ifName, reasonParse)
-		return nil, fmt.Errorf("was not able to parse L7 protocols from ntopng: %v", err)
+		return nil, fmt.Errorf("was not able to parse L7 protocols from ntopng: %w", err)
 	}
 	l7Protocols := make(map[string]ntopL7Protocol, len(protocols))
 	for _, protocol := range protocols {

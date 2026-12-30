@@ -32,6 +32,7 @@ func benchHosts(ifID, count int) []string {
 		// The byte counters don't fit in an int on 32-bit platforms
 		n := int64(i)
 		hosts[i] = fmt.Sprintf(`{"ip":"%s","ifid":%d,"vlan":%d,"mac":"02:00:00:%02X:%02X:%02X","name":"workstation-%d.example.com",`+
+			`"total_alerts":0,"total_flows.as_client":0,"total_flows.as_server":0,`+
 			`"bytes.sent":%d,"bytes.rcvd":%d,"packets.sent":%d,"packets.rcvd":%d,"dns":{"sent":%s,"rcvd":%s}}`,
 			ip, ifID, i%3*10, ifID, i>>8, i&0xff, i, n*70_001, n*90_001, n*101, n*103, benchDNS, benchDNS)
 	}
