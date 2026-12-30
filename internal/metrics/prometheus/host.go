@@ -1,6 +1,7 @@
 package prometheus
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/aauren/ntopng-exporter/internal/config"
@@ -152,31 +153,24 @@ func (c *hostCollector) Collect(ch chan<- prometheus.Metric) {
 
 func (c *hostCollector) outputDNSMetric(ch chan<- prometheus.Metric, direction string, dns *ntopng.NtopDNSSub,
 	hostLabels []string) {
-	dnsLabels := append(hostLabels, direction)
+	// Every metric copies the label values, so we only need one slice and can swap out the last label
+	labels := slices.Concat(hostLabels, []string{direction, ""})
+	emit := func(desc *prometheus.Desc, value float64, lastLabel string) {
+		labels[len(labels)-1] = lastLabel
+		ch <- prometheus.MustNewConstMetric(desc, prometheus.CounterValue, value, labels...)
+	}
 	ch <- prometheus.MustNewConstMetric(c.totalDNSQueries, prometheus.CounterValue, dns.NumQueries,
-		dnsLabels...)
-	ch <- prometheus.MustNewConstMetric(c.totalDNSReplies, prometheus.CounterValue, dns.NumRepliesError,
-		deepAppend(dnsLabels, "error")...)
-	ch <- prometheus.MustNewConstMetric(c.totalDNSReplies, prometheus.CounterValue, dns.NumRepliesOK,
-		deepAppend(dnsLabels, "ok")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumA,
-		deepAppend(dnsLabels, "A")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumAAAA,
-		deepAppend(dnsLabels, "AAAA")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumAny,
-		deepAppend(dnsLabels, "ANY")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumCName,
-		deepAppend(dnsLabels, "CNAME")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumMX,
-		deepAppend(dnsLabels, "MX")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumNS,
-		deepAppend(dnsLabels, "NS")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumOther,
-		deepAppend(dnsLabels, "OTHER")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumPTR,
-		deepAppend(dnsLabels, "PTR")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumSOA,
-		deepAppend(dnsLabels, "SOA")...)
-	ch <- prometheus.MustNewConstMetric(c.DNSQueryTypes, prometheus.CounterValue, dns.Queries.NumTXT,
-		deepAppend(dnsLabels, "TXT")...)
+		labels[:len(labels)-1]...)
+	emit(c.totalDNSReplies, dns.NumRepliesError, "error")
+	emit(c.totalDNSReplies, dns.NumRepliesOK, "ok")
+	emit(c.DNSQueryTypes, dns.Queries.NumA, "A")
+	emit(c.DNSQueryTypes, dns.Queries.NumAAAA, "AAAA")
+	emit(c.DNSQueryTypes, dns.Queries.NumAny, "ANY")
+	emit(c.DNSQueryTypes, dns.Queries.NumCName, "CNAME")
+	emit(c.DNSQueryTypes, dns.Queries.NumMX, "MX")
+	emit(c.DNSQueryTypes, dns.Queries.NumNS, "NS")
+	emit(c.DNSQueryTypes, dns.Queries.NumOther, "OTHER")
+	emit(c.DNSQueryTypes, dns.Queries.NumPTR, "PTR")
+	emit(c.DNSQueryTypes, dns.Queries.NumSOA, "SOA")
+	emit(c.DNSQueryTypes, dns.Queries.NumTXT, "TXT")
 }

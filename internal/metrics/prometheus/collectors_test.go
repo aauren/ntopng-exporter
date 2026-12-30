@@ -152,6 +152,9 @@ func TestHostDNS(t *testing.T) {
 			for _, label := range metric.GetLabel() {
 				labels[label.GetName()] = label.GetValue()
 			}
+			assert.Subset(t, labels, map[string]string{
+				"ip": "192.0.2.1", "ifname": testIfName, "vlan": "42", "mac": "02:00:00:00:00:01", "name": "router",
+			}, family.GetName())
 			values[labels["direction"]+" "+labels["status"]+labels["record_type"]] = metric.GetCounter().GetValue()
 		}
 		got[family.GetName()] = values
