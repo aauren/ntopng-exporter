@@ -262,6 +262,25 @@ func TestScrapeL7ProtocolEndpoint(t *testing.T) {
 	assert.Equal(t, 2.0, protocol.Flows)
 }
 
+func TestScrapeL7ProtocolEndpointSkipsUnusableProtocols(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(respond(`{"rc_str":"OK","rsp":[{"application":{"name":"DNS"}},null,` +
+		`{"application":{"name":"HTTP","id":7},` + l7Counters + `},{` + l7Counters + `}]}`))
+	defer server.Close()
+
+	c := CreateController(t.Context(), &config.Config{}, config.DefaultRequestTimeout)
+	c.config.Ntopng.EndPoint = server.URL
+	c.config.Ntopng.AuthMethod = testAuthMethod
+	c.ifList = map[string]int{testIfName: 1}
+
+	protocols, err := c.scrapeL7ProtocolEndpoint(t.Context(), 1)
+	require.NoError(t, err)
+	assert.Len(t, protocols, 1)
+	assert.Contains(t, protocols, "1:HTTP")
+	assert.Equal(t, 1.0, testutil.ToFloat64(
+		c.requestMetrics.errors.WithLabelValues(testIfName, config.L7Protocols, reasonParse)))
+}
+
 func TestScrapeL7ProtocolEndpointHonorsControllerContext(t *testing.T) {
 	t.Parallel()
 	requestStarted := make(chan struct{})

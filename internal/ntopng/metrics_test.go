@@ -219,7 +219,7 @@ func TestRequestMetricsCountHostResponseErrors(t *testing.T) {
 		{"null payload", `{"rc_str":"OK","rsp":null}`, reasonEmpty, ""},
 		{"missing payload", `{"rc_str":"OK"}`, reasonEmpty, ""},
 		{"wrong payload type", `{"rc_str":"OK","rsp":{}}`, reasonParse, ""},
-		{"partially decoded host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},` +
+		{"no usable host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},` +
 			`{"ip":"192.0.2.2","ifid":1,"bytes.sent":"invalid"}]}`, reasonParse, ""},
 		{"null host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},null]}`, reasonParse, ""},
 		{"truncated after a complete host", `{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":1},`, reasonParse, ""},

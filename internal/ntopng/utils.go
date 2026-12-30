@@ -1,7 +1,9 @@
 package ntopng
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
@@ -48,6 +50,70 @@ func getRawJsonFromNtopResponse(body *[]byte) (json.RawMessage, error) {
 	}
 
 	return ntopResponse.Rsp, nil
+}
+
+// skippedItems tracks the list items that we left out of a scrape, keeping only the first error so that a
+// response full of bad items doesn't flood the log
+type skippedItems struct {
+	count int
+	first error
+}
+
+func (s *skippedItems) add(err error) {
+	if s.count == 0 {
+		s.first = err
+	}
+	s.count++
+}
+
+// decodeList decodes a JSON list so that an item we can't use only costs us that item. Broken JSON still
+// fails the whole list, because we can't tell where the next item starts.
+func decodeList[T any](raw json.RawMessage) ([]T, skippedItems, error) {
+	var items []T
+	var skipped skippedItems
+	// Going item by item scans the input twice, so we only pay for that once we know that something is off
+	if err := jsonv2.Unmarshal(raw, &items, jsonOptions); err == nil {
+		return items, skipped, nil
+	}
+	items = nil
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsonOptions)
+	start, err := dec.ReadToken()
+	if err != nil {
+		return nil, skipped, err
+	}
+	if start.Kind() != '[' {
+		return nil, skipped, fmt.Errorf("expected a list, got: %s", start.Kind())
+	}
+	for dec.PeekKind() != ']' {
+		// PeekKind reports broken JSON as an invalid kind, which ReadValue then turns into the error
+		value, err := dec.ReadValue()
+		if err != nil {
+			return nil, skipped, err
+		}
+		var item T
+		if err := jsonv2.Unmarshal(value, &item, jsonOptions); err != nil {
+			skipped.add(err)
+			continue
+		}
+		items = append(items, item)
+	}
+	return items, skipped, nil
+}
+
+// checkSkipped counts and logs the items that we left out of a scrape. It only fails the scrape when there's
+// nothing usable left, because that looks like the API changing rather than a few odd items.
+func (c *Controller) checkSkipped(target, ifName string, skipped skippedItems, usable int) error {
+	if skipped.count == 0 {
+		return nil
+	}
+	c.requestMetrics.countError(target, ifName, reasonParse)
+	if usable == 0 {
+		return fmt.Errorf("couldn't use any of the %d %s items from ntopng, first error: %w",
+			skipped.count, target, skipped.first)
+	}
+	fmt.Printf("skipped %d of %d %s items for interface '%s', first error: %v\n",
+		skipped.count, skipped.count+usable, target, ifName, skipped.first)
+	return nil
 }
 
 func (c *Controller) ResolveIfID(inputIfID int) (string, error) {
