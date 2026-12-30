@@ -17,7 +17,6 @@ var (
 )
 
 type hostCollector struct {
-	ntopNGController  *ntopng.Controller
 	config            *config.Config
 	activeClientFlows *prometheus.Desc
 	activeServerFlows *prometheus.Desc
@@ -34,10 +33,9 @@ type hostCollector struct {
 	totalServerFlows  *prometheus.Desc
 }
 
-func NewNtopNGHostCollector(ntopController *ntopng.Controller, config *config.Config) *hostCollector {
+func NewNtopNGHostCollector(config *config.Config) *hostCollector {
 	return &hostCollector{
-		ntopNGController: ntopController,
-		config:           config,
+		config: config,
 		activeClientFlows: prometheus.NewDesc(
 			prometheus.BuildFQName("ntopng", "host", "active_client_flows"),
 			"current number of active client flows for host",
@@ -122,8 +120,8 @@ func (c *hostCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.totalServerFlows
 }
 
-func (c *hostCollector) Collect(ch chan<- prometheus.Metric) {
-	for host := range c.ntopNGController.Hosts() {
+func (c *hostCollector) CollectSnapshot(ch chan<- prometheus.Metric, snapshot ntopng.Snapshot) {
+	for host := range snapshot.Hosts() {
 		var hostLabelValues = []string{host.IP, host.IfName, host.MAC, host.Name, strconv.Itoa(host.VLAN)}
 		ch <- prometheus.MustNewConstMetric(c.activeClientFlows, prometheus.GaugeValue, host.ActiveFlowsAsClient,
 			hostLabelValues...)

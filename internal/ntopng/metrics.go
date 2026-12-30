@@ -97,24 +97,29 @@ func classifyError(err, reqCtxErr error) string {
 	return reasonRequest
 }
 
-// Collectors exposes the request instrumentation so that main can register it alongside the other
-// collectors, which keeps all of the registry wiring in one place
-func (c *Controller) Collectors() []prometheus.Collector {
-	return []prometheus.Collector{c.requestMetrics.duration, c.requestMetrics.errors, newScrapeHealthCollector(c)}
+// SnapshotCollector emits one target's metrics from a shared snapshot.
+type SnapshotCollector interface {
+	Describe(chan<- *prometheus.Desc)
+	CollectSnapshot(chan<- prometheus.Metric, Snapshot)
 }
 
-// scrapeHealthCollector works out health at gather time so that it lines up with what the other collectors
-// emit, even when data expires in between scrape cycles
-type scrapeHealthCollector struct {
+// Collectors groups health and target metrics because Prometheus calls registered collectors independently.
+func (c *Controller) Collectors(targets ...SnapshotCollector) []prometheus.Collector {
+	return []prometheus.Collector{c.requestMetrics.duration, c.requestMetrics.errors, newScrapeCollector(c, targets...)}
+}
+
+type scrapeCollector struct {
 	controller  *Controller
+	targets     []SnapshotCollector
 	success     *prometheus.Desc
 	lastSuccess *prometheus.Desc
 	stale       *prometheus.Desc
 }
 
-func newScrapeHealthCollector(c *Controller) *scrapeHealthCollector {
-	return &scrapeHealthCollector{
+func newScrapeCollector(c *Controller, targets ...SnapshotCollector) *scrapeCollector {
+	return &scrapeCollector{
 		controller: c,
+		targets:    targets,
 		success: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "scrape", "success"),
 			"whether the last completed scrape of ntopng succeeded, by interface and scrape target", requestLabels, nil),
 		lastSuccess: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "scrape", "last_success_timestamp_seconds"),
@@ -126,22 +131,27 @@ func newScrapeHealthCollector(c *Controller) *scrapeHealthCollector {
 	}
 }
 
-func (h *scrapeHealthCollector) Describe(ch chan<- *prometheus.Desc) {
+func (h *scrapeCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- h.success
 	ch <- h.lastSuccess
 	ch <- h.stale
+	for _, target := range h.targets {
+		target.Describe(ch)
+	}
 }
 
-func (h *scrapeHealthCollector) Collect(ch chan<- prometheus.Metric) {
-	current := h.controller.currentSnapshots()
-	now := h.controller.now()
-	collectHealth(ch, h, config.HostScrape, current.hosts, now)
-	collectHealth(ch, h, config.InterfaceScrape, current.interfaces, now)
-	collectHealth(ch, h, config.L7Protocols, current.l7Protocols, now)
+func (h *scrapeCollector) Collect(ch chan<- prometheus.Metric) {
+	current := h.controller.Snapshot()
+	collectHealth(ch, h, config.HostScrape, current.hosts, current)
+	collectHealth(ch, h, config.InterfaceScrape, current.interfaces, current)
+	collectHealth(ch, h, config.L7Protocols, current.l7Protocols, current)
+	for _, target := range h.targets {
+		target.CollectSnapshot(ch, current)
+	}
 }
 
-func collectHealth[K comparable, V any](ch chan<- prometheus.Metric, h *scrapeHealthCollector, target string,
-	published targetSnapshots[K, V], now time.Time) {
+func collectHealth[K comparable, V any](ch chan<- prometheus.Metric, h *scrapeCollector, target string,
+	published targetSnapshots[K, V], pinned Snapshot) {
 	for ifName, current := range published {
 		var lastSuccess float64
 		if !current.lastSuccess.IsZero() {
@@ -150,7 +160,7 @@ func collectHealth[K comparable, V any](ch chan<- prometheus.Metric, h *scrapeHe
 		ch <- prometheus.MustNewConstMetric(h.success, prometheus.GaugeValue, boolToFloat(current.succeeded), ifName, target)
 		ch <- prometheus.MustNewConstMetric(h.lastSuccess, prometheus.GaugeValue, lastSuccess, ifName, target)
 		ch <- prometheus.MustNewConstMetric(h.stale, prometheus.GaugeValue,
-			boolToFloat(current.stale(now, h.controller.staleAfter)), ifName, target)
+			boolToFloat(current.stale(pinned.now, pinned.staleAfter)), ifName, target)
 	}
 }
 

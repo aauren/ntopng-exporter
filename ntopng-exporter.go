@@ -95,23 +95,20 @@ func serveMetrics(ctx context.Context, listener net.Listener, cfg *config.Config
 
 func metricsServer(ntopController *ntopng.Controller, myConfig *config.Config) *http.Server {
 	reg := prometheus.NewRegistry()
-	// Request timing and error counts aren't tied to any one scrape target, so they're always on
-	reg.MustRegister(ntopController.Collectors()...)
+	var targets []ntopng.SnapshotCollector
 	if internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.HostScrape) ||
 		internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.AllScrape) {
-		ntopCollector := ntopPrometheus.NewNtopNGHostCollector(ntopController, myConfig)
-		reg.MustRegister(ntopCollector)
+		targets = append(targets, ntopPrometheus.NewNtopNGHostCollector(myConfig))
 	}
 	if internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.InterfaceScrape) ||
 		internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.AllScrape) {
-		ntopCollector := ntopPrometheus.NewNtopNGInterfaceCollector(ntopController, myConfig)
-		reg.MustRegister(ntopCollector)
+		targets = append(targets, ntopPrometheus.NewNtopNGInterfaceCollector(myConfig))
 	}
 	if internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.L7Protocols) ||
 		internal.IsItemInArray(myConfig.Ntopng.ScrapeTargets, config.AllScrape) {
-		ntopCollector := ntopPrometheus.NewNtopNGL7Collector(ntopController, myConfig)
-		reg.MustRegister(ntopCollector)
+		targets = append(targets, ntopPrometheus.NewNtopNGL7Collector(myConfig))
 	}
+	reg.MustRegister(ntopController.Collectors(targets...)...)
 	mux := http.NewServeMux()
 	gatherers := prometheus.Gatherers{prometheus.DefaultGatherer, reg}
 	mux.Handle("/metrics", promhttp.InstrumentMetricHandler(reg, promhttp.HandlerFor(gatherers, promhttp.HandlerOpts{})))

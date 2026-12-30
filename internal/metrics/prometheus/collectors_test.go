@@ -18,6 +18,16 @@ import (
 
 const testIfName = "eth0"
 
+// standalone registers one target's collector on its own, which production only does through Controller.Collectors
+type standalone struct {
+	ntopng.SnapshotCollector
+	controller *ntopng.Controller
+}
+
+func (s standalone) Collect(ch chan<- prometheus.Metric) {
+	s.CollectSnapshot(ch, s.controller.Snapshot())
+}
+
 func scrapeFixture(t *testing.T, cfg *config.Config) *ntopng.Controller {
 	t.Helper()
 	responses := map[string]string{
@@ -62,7 +72,7 @@ func TestInterfaceThroughput(t *testing.T) {
 	var cfg config.Config
 	cfg.Ntopng.ScrapeTargets = []string{config.InterfaceScrape}
 	reg := prometheus.NewPedanticRegistry()
-	reg.MustRegister(NewNtopNGInterfaceCollector(scrapeFixture(t, &cfg), &cfg))
+	reg.MustRegister(standalone{NewNtopNGInterfaceCollector(&cfg), scrapeFixture(t, &cfg)})
 	families, err := reg.Gather()
 	require.NoError(t, err)
 
@@ -96,7 +106,7 @@ func TestHostMetrics(t *testing.T) {
 			cfg.Ntopng.ScrapeTargets = []string{config.HostScrape}
 			cfg.Metric.ExcludeDNSMetrics = exclude
 			reg := prometheus.NewPedanticRegistry()
-			reg.MustRegister(NewNtopNGHostCollector(scrapeFixture(t, &cfg), &cfg))
+			reg.MustRegister(standalone{NewNtopNGHostCollector(&cfg), scrapeFixture(t, &cfg)})
 			families, err := reg.Gather()
 			require.NoError(t, err)
 
@@ -140,7 +150,7 @@ func TestHostDNS(t *testing.T) {
 	var cfg config.Config
 	cfg.Ntopng.ScrapeTargets = []string{config.HostScrape}
 	reg := prometheus.NewPedanticRegistry()
-	reg.MustRegister(NewNtopNGHostCollector(scrapeFixture(t, &cfg), &cfg))
+	reg.MustRegister(standalone{NewNtopNGHostCollector(&cfg), scrapeFixture(t, &cfg)})
 	families, err := reg.Gather()
 	require.NoError(t, err)
 

@@ -13,7 +13,6 @@ var (
 )
 
 type interfaceCollector struct {
-	ntopNGController    *ntopng.Controller
 	config              *config.Config
 	alertedFlows        *prometheus.Desc
 	alertedFlowsError   *prometheus.Desc
@@ -33,10 +32,9 @@ type interfaceCollector struct {
 	throughputPPS       *prometheus.Desc
 }
 
-func NewNtopNGInterfaceCollector(ntopController *ntopng.Controller, config *config.Config) *interfaceCollector {
+func NewNtopNGInterfaceCollector(config *config.Config) *interfaceCollector {
 	return &interfaceCollector{
-		ntopNGController: ntopController,
-		config:           config,
+		config: config,
 		alertedFlows: prometheus.NewDesc(
 			prometheus.BuildFQName("ntopng", "interface", "alerted_flows"),
 			"current number of alerted flows client flows",
@@ -139,8 +137,8 @@ func (c *interfaceCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.throughputPPS
 }
 
-func (c *interfaceCollector) Collect(ch chan<- prometheus.Metric) {
-	for myIf := range c.ntopNGController.Interfaces() {
+func (c *interfaceCollector) CollectSnapshot(ch chan<- prometheus.Metric, snapshot ntopng.Snapshot) {
+	for myIf := range snapshot.Interfaces() {
 		var interfaceLabelValues = []string{myIf.IfName, myIf.IfID}
 		ch <- prometheus.MustNewConstMetric(c.alertedFlows, prometheus.GaugeValue, myIf.AlertedFlows,
 			interfaceLabelValues...)

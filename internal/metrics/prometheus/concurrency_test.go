@@ -103,13 +103,13 @@ func TestBlockedCollectorDoesNotDelayPublication(t *testing.T) {
 	t.Parallel()
 	for target, newCollector := range map[string]func(*ntopng.Controller, *config.Config) prometheus.Collector{
 		"host": func(c *ntopng.Controller, cfg *config.Config) prometheus.Collector {
-			return NewNtopNGHostCollector(c, cfg)
+			return standalone{NewNtopNGHostCollector(cfg), c}
 		},
 		"interface": func(c *ntopng.Controller, cfg *config.Config) prometheus.Collector {
-			return NewNtopNGInterfaceCollector(c, cfg)
+			return standalone{NewNtopNGInterfaceCollector(cfg), c}
 		},
 		"l7": func(c *ntopng.Controller, cfg *config.Config) prometheus.Collector {
-			return NewNtopNGL7Collector(c, cfg)
+			return standalone{NewNtopNGL7Collector(cfg), c}
 		},
 	} {
 		t.Run(target, func(t *testing.T) {
@@ -144,15 +144,64 @@ func TestBlockedCollectorDoesNotDelayPublication(t *testing.T) {
 	}
 }
 
+type publishDuringGather struct {
+	ntopng.SnapshotCollector
+	publish func()
+}
+
+func (p publishDuringGather) CollectSnapshot(ch chan<- prometheus.Metric, snapshot ntopng.Snapshot) {
+	p.publish()
+	p.SnapshotCollector.CollectSnapshot(ch, snapshot)
+}
+
+func TestGatherPinsHealthAndTargets(t *testing.T) {
+	t.Parallel()
+	var cfg config.Config
+	controller, generation := generationFixture(t, &cfg)
+	generation.Store(0)
+	controller.ScrapeAllConfiguredTargets()
+
+	// Recover after health has been emitted but before any target has sent its counters
+	host := publishDuringGather{NewNtopNGHostCollector(&cfg), sync.OnceFunc(func() {
+		generation.Store(2)
+		controller.ScrapeAllConfiguredTargets()
+	})}
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(controller.Collectors(host, NewNtopNGInterfaceCollector(&cfg),
+		NewNtopNGL7Collector(&cfg))...)
+
+	for _, want := range []float64{1, 2} {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		var counters, health int
+		for _, family := range families {
+			for _, metric := range family.GetMetric() {
+				switch family.GetName() {
+				case "ntopng_host_packets_sent", "ntopng_interface_packets_sent", "ntopng_l7_packets_sent":
+					assert.Equal(t, want, metric.GetCounter().GetValue(), family.GetName())
+					counters++
+				case "ntopng_scrape_stale":
+					assert.Equal(t, 2-want, metric.GetGauge().GetValue())
+					health++
+				case "ntopng_scrape_success":
+					assert.Equal(t, want-1, metric.GetGauge().GetValue())
+					health++
+				}
+			}
+		}
+		assert.Equal(t, 3, counters)
+		assert.Equal(t, 6, health)
+	}
+}
+
 // TestConcurrentGathersAndUpdates is mostly here for the race detector
 func TestConcurrentGathersAndUpdates(t *testing.T) {
 	t.Parallel()
 	var cfg config.Config
 	controller, generation := generationFixture(t, &cfg)
 	reg := prometheus.NewPedanticRegistry()
-	reg.MustRegister(controller.Collectors()...)
-	reg.MustRegister(NewNtopNGHostCollector(controller, &cfg), NewNtopNGInterfaceCollector(controller, &cfg),
-		NewNtopNGL7Collector(controller, &cfg))
+	reg.MustRegister(controller.Collectors(NewNtopNGHostCollector(&cfg),
+		NewNtopNGInterfaceCollector(&cfg), NewNtopNGL7Collector(&cfg))...)
 
 	done := make(chan struct{})
 	var gathers sync.WaitGroup
@@ -161,7 +210,7 @@ func TestConcurrentGathersAndUpdates(t *testing.T) {
 			for {
 				_, err := reg.Gather()
 				assert.NoError(t, err)
-				counters := packetCounters(t, NewNtopNGHostCollector(controller, &cfg), "host")
+				counters := packetCounters(t, standalone{NewNtopNGHostCollector(&cfg), controller}, "host")
 				if assert.Len(t, counters, 2) {
 					assert.Equal(t, counters[0], counters[1], "a gather should never mix two snapshots")
 				}
