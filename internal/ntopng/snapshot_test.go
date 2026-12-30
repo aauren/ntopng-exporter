@@ -100,7 +100,7 @@ func (f *snapshotFixture) scrape(hosts http.HandlerFunc) {
 // bytesSent returns what we currently publish for the hosts on one interface
 func (f *snapshotFixture) bytesSent(ifName string) []float64 {
 	var got []float64
-	for host := range f.Hosts() {
+	for host := range f.Snapshot().Hosts() {
 		if host.IfName == ifName {
 			got = append(got, host.BytesSent)
 		}
@@ -131,7 +131,7 @@ func (f *snapshotFixture) assertHealth(t *testing.T, success int, lastSuccess in
 		lastSuccess, f.snapshots.interfaces[testIfName].lastSuccess.Unix())
 	write("ntopng_scrape_stale", "whether we're serving data retained from before a failed scrape, by interface and scrape target",
 		int64(stale), 0)
-	require.NoError(t, testutil.CollectAndCompare(newScrapeHealthCollector(f.Controller), strings.NewReader(expected.String())))
+	require.NoError(t, testutil.CollectAndCompare(newScrapeCollector(f.Controller), strings.NewReader(expected.String())))
 }
 
 func TestSnapshotLifecycle(t *testing.T) {
@@ -167,8 +167,8 @@ func TestSnapshotLifecycle(t *testing.T) {
 		}
 		require.Equal(t, step.want, f.bytesSent(flakyIfName), step.name)
 		require.Equal(t, []float64{1}, f.bytesSent(testIfName), "%s: other interface's hosts", step.name)
-		require.Len(t, slices.Collect(f.Interfaces()), 2, step.name)
-		require.Len(t, slices.Collect(f.L7Protocols()), 2, step.name)
+		require.Len(t, slices.Collect(f.Snapshot().Interfaces()), 2, step.name)
+		require.Len(t, slices.Collect(f.Snapshot().L7Protocols()), 2, step.name)
 		f.assertHealth(t, step.success, step.lastSuccess, step.stale)
 	}
 }
@@ -180,6 +180,17 @@ func TestExpiredSnapshotIsReleased(t *testing.T) {
 	f.clock = f.clock.Add(testStale)
 	f.scrape(fail)
 	assert.Nil(t, f.snapshots.hosts[flakyIfName].values)
+}
+
+func TestSnapshotPinsExpiry(t *testing.T) {
+	t.Parallel()
+	f := newSnapshotFixture(t, testStale)
+	f.scrape(respond(hostBody(flakyIfID, 0)))
+	f.scrape(fail)
+	before := f.Snapshot()
+	f.clock = f.clock.Add(testStale)
+	assert.Len(t, slices.Collect(before.Hosts()), 2)
+	assert.Len(t, slices.Collect(f.Snapshot().Hosts()), 1)
 }
 
 func TestZeroStaleAfterDropsOnFirstFailure(t *testing.T) {
@@ -262,8 +273,8 @@ func TestUnnamedPayloadsAreFailures(t *testing.T) {
 			f.config.Ntopng.EndPoint = server.URL
 			f.config.Ntopng.ScrapeTargets = []string{tt.target}
 			f.ScrapeAllConfiguredTargets()
-			assert.Empty(t, slices.Collect(f.Interfaces()))
-			assert.Empty(t, slices.Collect(f.L7Protocols()))
+			assert.Empty(t, slices.Collect(f.Snapshot().Interfaces()))
+			assert.Empty(t, slices.Collect(f.Snapshot().L7Protocols()))
 			assert.Equal(t, 2, testutil.CollectAndCount(f.requestMetrics.errors), "one error per interface")
 		})
 	}

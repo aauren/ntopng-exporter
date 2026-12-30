@@ -182,6 +182,9 @@ success is `ntopng.staleAfter` old (three times `scrapeInterval` by default), no
 since. Set it to `0s` if you'd rather drop data on the first failure. An empty host list from ntopng isn't a failure, it
 just clears out the previous hosts.
 
+Each Prometheus scrape reads the network metrics and their health gauges from the same snapshot, even if
+ntopng-exporter finishes another scrape in the meantime.
+
 You can keep track of this with the following gauges, which are labeled by `ifname` and `target`:
 
 - `ntopng_scrape_success` - `1` if the last completed scrape worked, `0` if it didn't.

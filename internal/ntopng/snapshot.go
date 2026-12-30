@@ -130,24 +130,31 @@ func anyHasKey[K comparable, V any](candidates []snapshot[K, V], key K) bool {
 	return false
 }
 
-func (c *Controller) currentSnapshots() snapshots {
+// Snapshot pins the published data and its expiry time for one Prometheus gather.
+type Snapshot struct {
+	snapshots
+	now        time.Time
+	staleAfter time.Duration
+}
+
+// Snapshot returns a read-only view without holding the lock while collectors send metrics.
+func (c *Controller) Snapshot() Snapshot {
 	c.snapshotMutex.RLock()
 	defer c.snapshotMutex.RUnlock()
-	return c.snapshots
+	return Snapshot{c.snapshots, c.now(), c.staleAfter}
 }
 
-// Hosts returns the hosts that were published at the time of the call. We never hold the lock while the
-// caller iterates, so a slow consumer can't delay the next scrape cycle. The hosts are shared, so don't change them.
-func (c *Controller) Hosts() iter.Seq[*ntopHost] {
-	return c.currentSnapshots().hosts.all(c.now(), c.staleAfter)
+// Hosts returns shared hosts. Don't change them.
+func (s Snapshot) Hosts() iter.Seq[*ntopHost] {
+	return s.hosts.all(s.now, s.staleAfter)
 }
 
-// Interfaces is the interface data counterpart to Hosts
-func (c *Controller) Interfaces() iter.Seq[ntopInterfaceFull] {
-	return c.currentSnapshots().interfaces.all(c.now(), c.staleAfter)
+// Interfaces returns the unexpired interface data.
+func (s Snapshot) Interfaces() iter.Seq[ntopInterfaceFull] {
+	return s.interfaces.all(s.now, s.staleAfter)
 }
 
-// L7Protocols is the L7 protocol counterpart to Hosts
-func (c *Controller) L7Protocols() iter.Seq[ntopL7Protocol] {
-	return c.currentSnapshots().l7Protocols.all(c.now(), c.staleAfter)
+// L7Protocols returns the unexpired L7 protocol data.
+func (s Snapshot) L7Protocols() iter.Seq[ntopL7Protocol] {
+	return s.l7Protocols.all(s.now, s.staleAfter)
 }

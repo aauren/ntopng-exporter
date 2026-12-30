@@ -102,7 +102,7 @@ func BenchmarkHostCollect(b *testing.B) {
 				b.Run(fmt.Sprintf("hosts=%d/dns=%t/gather=%t", hosts, dns, gather), func(b *testing.B) {
 					var cfg config.Config
 					cfg.Metric.ExcludeDNSMetrics = !dns
-					collector := NewNtopNGHostCollector(hostBenchFixture(b, &cfg, hosts), &cfg)
+					collector := standalone{NewNtopNGHostCollector(&cfg), hostBenchFixture(b, &cfg, hosts)}
 					run := func() (int, error) { return collectAndCount(collector), nil }
 					if gather {
 						reg := prometheus.NewRegistry()

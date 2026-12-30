@@ -11,19 +11,17 @@ import (
 var l7Labels = []string{interfaceNameLabel, "ifid", "application", "application_id", "breed"}
 
 type l7Collector struct {
-	ntopNGController *ntopng.Controller
-	bytesReceived    *prometheus.Desc
-	bytesSent        *prometheus.Desc
-	bytesTotal       *prometheus.Desc
-	packetsReceived  *prometheus.Desc
-	packetsSent      *prometheus.Desc
-	packetsTotal     *prometheus.Desc
-	flows            *prometheus.Desc
+	bytesReceived   *prometheus.Desc
+	bytesSent       *prometheus.Desc
+	bytesTotal      *prometheus.Desc
+	packetsReceived *prometheus.Desc
+	packetsSent     *prometheus.Desc
+	packetsTotal    *prometheus.Desc
+	flows           *prometheus.Desc
 }
 
-func NewNtopNGL7Collector(ntopController *ntopng.Controller, _ *config.Config) *l7Collector {
+func NewNtopNGL7Collector(_ *config.Config) *l7Collector {
 	return &l7Collector{
-		ntopNGController: ntopController,
 		bytesReceived: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "l7", "bytes_rcvd"),
 			"total number of bytes received by application protocol", l7Labels, nil),
 		bytesSent: prometheus.NewDesc(prometheus.BuildFQName("ntopng", "l7", "bytes_sent"),
@@ -51,8 +49,8 @@ func (c *l7Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.flows
 }
 
-func (c *l7Collector) Collect(ch chan<- prometheus.Metric) {
-	for protocol := range c.ntopNGController.L7Protocols() {
+func (c *l7Collector) CollectSnapshot(ch chan<- prometheus.Metric, snapshot ntopng.Snapshot) {
+	for protocol := range snapshot.L7Protocols() {
 		labels := []string{protocol.IfName, strconv.Itoa(protocol.IfID), protocol.Application.Name,
 			strconv.Itoa(protocol.Application.ID), protocol.Breed}
 		ch <- prometheus.MustNewConstMetric(c.bytesReceived, prometheus.CounterValue, protocol.Bytes.Received, labels...)
