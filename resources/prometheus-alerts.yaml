@@ -163,7 +163,8 @@ groups:
       # Responses came back but the exporter couldn't make sense of them, or
       # they had no payload at all (a valid empty list is fine and doesn't land
       # here). A parse failure after an ntopng upgrade almost always
-      # means the API response shape changed.
+      # means the API response shape changed. This also counts responses where
+      # we had to skip some hosts or L7 protocols and published the rest.
       - alert: NtopngBadResponses
         expr: |
           sum by (instance, target, reason) (

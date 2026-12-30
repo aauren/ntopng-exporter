@@ -176,15 +176,18 @@ quietly timing out, you'll be able to see exactly which ones.
 ### When a Scrape Fails
 
 If ntopng doesn't give us a usable answer for one interface and scrape target, ntopng-exporter keeps publishing the last
-good values for it, and everything else carries on as normal. A response that we can only partially decode counts as a
-failure too, because publishing it would mean making up counter values. Retained values are dropped once their last
+good values for it, and everything else carries on as normal. A response that isn't valid JSON counts as a failure
+too, because we can't tell how much of it to trust. Retained values are dropped once their last
 success is `ntopng.staleAfter` old (three times `scrapeInterval` by default), no matter how many scrapes have failed
 since. Set it to `0s` if you'd rather drop data on the first failure. An empty host list from ntopng isn't a failure, it
 just clears out the previous hosts.
 
-If a required counter is missing, `null`, or negative, we treat the scrape as a failure. Some hosts don't have a
-`dns` object, so we skip DNS metrics for those hosts. When `dns` is present, we expect both directions and all their
-counters.
+If a required counter is missing, `null`, or negative for a host or an L7 protocol, we leave that one host or protocol
+out, because publishing it would mean making up counter values. Everything else in the response is published as normal,
+the scrape still counts as a success, and `ntopng_request_errors_total` goes up by one with a `reason` of `parse`. The
+log tells you how many were skipped along with the first error. If nothing in the response is usable, or if it's the
+interface data itself that's missing a counter, then we treat the scrape as a failure. Some hosts don't have a `dns`
+object, so we skip DNS metrics for those hosts. When `dns` is present, we expect both directions and all their counters.
 
 Each Prometheus scrape reads the network metrics and their health gauges from the same snapshot, even if
 ntopng-exporter finishes another scrape in the meantime.

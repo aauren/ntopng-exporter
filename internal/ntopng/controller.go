@@ -200,10 +200,10 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (m
 	if err != nil {
 		return nil, err
 	}
-	var hostList []*ntopHost
-	if err = jsonv2.Unmarshal(rawHosts, &hostList, jsonOptions); err != nil {
-		// A partial decode can leave counters at 0, and a counter that drops to 0 looks like a reset to
-		// Prometheus, so we can't use any part of this response
+	// A host that we can't fully decode would publish counters at 0, which looks like a reset to Prometheus,
+	// so we leave that host out instead. Its series just has a gap until ntopng sends it properly again.
+	hostList, skipped, err := decodeList[*ntopHost](rawHosts)
+	if err != nil {
 		c.requestMetrics.countError(config.HostScrape, ifName, reasonParse)
 		return nil, fmt.Errorf("was not able to parse hosts from ntopng: %w", err)
 	}
@@ -214,12 +214,14 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (m
 			parsedSubnets = append(parsedSubnets, parsedSubnet)
 		}
 	}
+	usable := 0
 	hosts := make(map[hostKey]*ntopHost, len(hostList))
 	for _, myHost := range hostList {
 		if myHost == nil || myHost.IP == "" {
-			c.requestMetrics.countError(config.HostScrape, ifName, reasonParse)
-			return nil, fmt.Errorf("ntopng returned a host without an IP")
+			skipped.add(errors.New("ntopng returned a host without an IP"))
+			continue
 		}
+		usable++
 		if len(parsedSubnets) > 0 {
 			validIP := false
 			parsedIP := net.ParseIP(myHost.IP)
@@ -238,6 +240,9 @@ func (c *Controller) scrapeHostEndpoint(ctx context.Context, interfaceId int) (m
 			myHost.IfName = strconv.Itoa(myHost.IfID)
 		}
 		hosts[hostKey{IP: myHost.IP, IfID: myHost.IfID, VLAN: myHost.VLAN}] = myHost
+	}
+	if err = c.checkSkipped(config.HostScrape, ifName, skipped, usable); err != nil {
+		return nil, err
 	}
 	return hosts, nil
 }
@@ -281,20 +286,23 @@ func (c *Controller) scrapeL7ProtocolEndpoint(ctx context.Context, interfaceId i
 	if err != nil {
 		return nil, err
 	}
-	var protocols []ntopL7Protocol
-	if err := jsonv2.Unmarshal(rawProtocols, &protocols, jsonOptions); err != nil {
+	protocols, skipped, err := decodeList[ntopL7Protocol](rawProtocols)
+	if err != nil {
 		c.requestMetrics.countError(config.L7Protocols, ifName, reasonParse)
 		return nil, fmt.Errorf("was not able to parse L7 protocols from ntopng: %w", err)
 	}
 	l7Protocols := make(map[string]ntopL7Protocol, len(protocols))
 	for _, protocol := range protocols {
 		if protocol.Application.Name == "" {
-			c.requestMetrics.countError(config.L7Protocols, ifName, reasonParse)
-			return nil, fmt.Errorf("ntopng returned an L7 protocol without a name")
+			skipped.add(errors.New("ntopng returned an L7 protocol without a name"))
+			continue
 		}
 		protocol.IfID = interfaceId
 		protocol.IfName = ifName
 		l7Protocols[fmt.Sprintf("%d:%s", interfaceId, protocol.Application.Name)] = protocol
+	}
+	if err = c.checkSkipped(config.L7Protocols, ifName, skipped, len(l7Protocols)); err != nil {
+		return nil, err
 	}
 	return l7Protocols, nil
 }

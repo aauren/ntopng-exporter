@@ -403,5 +403,6 @@ development guide.
 - Graceful shutdown is handled via signal catching (SIGTERM, SIGINT)
 - Interface IDs are cached on startup to avoid repeated lookups
 - Each interface and target has its own snapshot, a failed scrape keeps the old one until it's `staleAfter` old
+- A host or L7 protocol that we can't decode gets skipped and counted, it only fails the scrape if nothing is usable
 - Published snapshots are immutable, collectors read them through `Hosts()`, `Interfaces()`, and `L7Protocols()`
 - Locks only cover swapping or grabbing the snapshots, never hold one while sending metrics

@@ -25,6 +25,7 @@ const (
 	flakyIfID     = 2
 	testStale     = 3 * time.Minute
 	testHostsPath = luaRestV2Get + hostCustomPath
+	jsonNull      = "null"
 )
 
 // snapshotFixture monitors two interfaces where every request works except for hosts on eth1, which each
@@ -273,7 +274,7 @@ func TestFailedScrapesRetainData(t *testing.T) {
 		{name: "missing counter", hosts: respond(strings.Replace(hostBody(flakyIfID, 10), `"bytes.sent":10,`, "", 1))},
 		{name: "null counter", hosts: respond(strings.Replace(hostBody(flakyIfID, 10), `"packets.sent":0`, `"packets.sent":null`, 1))},
 		{name: "incomplete DNS", hosts: respond(strings.Replace(hostBody(flakyIfID, 10), `"ip"`, `"dns":{},"ip"`, 1))},
-		{name: "partially decoded hosts", hosts: respond(
+		{name: "no usable hosts", hosts: respond(
 			`{"rc_str":"OK","rsp":[{"ip":"192.0.2.1","ifid":2},{"ip":"192.0.2.2","ifid":2,"bytes.sent":"bad"}]}`)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -295,6 +296,37 @@ func TestFailedScrapesRetainData(t *testing.T) {
 	}
 }
 
+// TestUnusableHostsAreSkipped checks that a host we can't use only costs us that host, wherever it is in the list
+func TestUnusableHostsAreSkipped(t *testing.T) {
+	t.Parallel()
+	good := fmt.Sprintf(`{"ip":%q,"ifid":%d,"bytes.sent":20,`+otherHostCounters+`}`, testHostIP, flakyIfID)
+	for name, bad := range map[string]string{
+		"missing counter":  `{"ip":"192.0.2.2","ifid":2,` + otherHostCounters + `}`,
+		"null counter":     `{"ip":"192.0.2.2","ifid":2,"bytes.sent":null,` + otherHostCounters + `}`,
+		"string counter":   `{"ip":"192.0.2.2","ifid":2,"bytes.sent":"1",` + otherHostCounters + `}`,
+		"negative counter": `{"ip":"192.0.2.2","ifid":2,"bytes.sent":-5,` + otherHostCounters + `}`,
+		"incomplete DNS":   `{"ip":"192.0.2.2","ifid":2,"dns":{},"bytes.sent":1,` + otherHostCounters + `}`,
+		"DNS as a list":    `{"ip":"192.0.2.2","ifid":2,"dns":[],"bytes.sent":1,` + otherHostCounters + `}`,
+		"missing IP":       `{"ifid":2,"bytes.sent":1,` + otherHostCounters + `}`,
+		"null host":        jsonNull,
+	} {
+		for _, hosts := range [][]string{{bad, good}, {good, bad}, {bad, good, bad}} {
+			t.Run(fmt.Sprintf("%s in %d hosts", name, len(hosts)), func(t *testing.T) {
+				t.Parallel()
+				f := newSnapshotFixture(t, testStale)
+				f.scrape(respond(hostBody(flakyIfID, 10)))
+				f.clock = f.clock.Add(time.Minute)
+				f.scrape(respond(`{"rc_str":"OK","rsp":[` + strings.Join(hosts, ",") + `]}`))
+				assert.Equal(t, []float64{20}, f.bytesSent(flakyIfName))
+				f.assertHealth(t, 1, f.clock.Unix(), 0)
+				assert.Equal(t, 1.0, testutil.ToFloat64(
+					f.requestMetrics.errors.WithLabelValues(flakyIfName, config.HostScrape, reasonParse)),
+					"we count the response once, not every host that we skipped")
+			})
+		}
+	}
+}
+
 // TestUnnamedPayloadsAreFailures covers payloads that decode cleanly but would publish blank series
 func TestUnnamedPayloadsAreFailures(t *testing.T) {
 	t.Parallel()
@@ -303,10 +335,10 @@ func TestUnnamedPayloadsAreFailures(t *testing.T) {
 	}{
 		{config.InterfaceScrape, `{}`},
 		{config.InterfaceScrape, `{` + interfaceCounters + `}`},
-		{config.InterfaceScrape, `null`},
+		{config.InterfaceScrape, jsonNull},
 		{config.L7Protocols, `[null]`},
 		{config.L7Protocols, `[{` + l7Counters + `}]`},
-		{config.L7Protocols, `null`},
+		{config.L7Protocols, jsonNull},
 	} {
 		t.Run(tt.target+" "+tt.payload, func(t *testing.T) {
 			t.Parallel()
